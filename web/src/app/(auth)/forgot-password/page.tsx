@@ -50,10 +50,10 @@ export default function ForgotPasswordPage() {
         title="Check your inbox"
         action={backLink}
       >
-        If an account exists for{" "}
-        <span className="font-medium text-foreground">{email}</span>, a reset
-        link is on its way. It works once, for 30 minutes. Nothing there after a
-        few minutes? Check spam, or{" "}
+        A reset link is on its way to{" "}
+        <span className="font-medium text-foreground">{email}</span>. It works
+        once, for 30 minutes. Nothing there after a few minutes? Check spam,
+        or{" "}
         <button
           type="button"
           onClick={() => setSent(false)}

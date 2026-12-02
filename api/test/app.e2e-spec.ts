@@ -2438,12 +2438,13 @@ describe('Spider API (e2e)', () => {
       .send({ email: 'new@example.com', password: body.password })
       .expect(403);
     expect(pending.body.message).toMatch(/awaiting approval/);
-    // forgot-password does nothing for a pending account
+    // forgot-password sends nothing for a pending account, and says why (AKHI-0277)
     const before = mails.length;
-    await http
+    const notActive = await http
       .post('/auth/forgot-password')
       .send({ email: 'new@example.com' })
-      .expect(202);
+      .expect(403);
+    expect(notActive.body.message).toMatch(/not active/);
     await new Promise((r) => setTimeout(r, 100));
     expect(mails.length).toBe(before);
 
@@ -2527,10 +2528,14 @@ describe('Spider API (e2e)', () => {
       ).body as { token: string };
     const bearer = (t: string) => ({ Authorization: `Bearer ${t}` });
 
-    await http
+    // an unknown address is told so instead of "check your inbox" (AKHI-0277)
+    const ghost = await http
       .post('/auth/forgot-password')
       .send({ email: 'ghost@example.com' })
-      .expect(202, { status: 'sent' });
+      .expect(404);
+    expect(ghost.body.message).toBe(
+      'No account is linked to this email address.',
+    );
 
     // bound to the address: an email change in between kills the link
     const session = await signIn('Signup-pass-123');
