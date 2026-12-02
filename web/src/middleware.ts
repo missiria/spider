@@ -27,7 +27,15 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(url);
   }
   // emailed links stay reachable while signed in (the reset signs every session out anyway)
-  if (token && isPublic && !/^\/(reset-password|verify-email|transfers\/accept)/.test(pathname)) {
+  // MISS-0206: "Add another account" opens the login page without signing anyone out
+  const addingAccount =
+    pathname === "/login" && req.nextUrl.searchParams.get("add") === "1";
+  if (
+    token &&
+    isPublic &&
+    !addingAccount &&
+    !/^\/(reset-password|verify-email|transfers\/accept)/.test(pathname)
+  ) {
     return NextResponse.redirect(new URL("/", req.url));
   }
   return NextResponse.next();

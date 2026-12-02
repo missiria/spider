@@ -185,11 +185,28 @@ export interface AuthResponse {
   user: { id: number; email: string; name: string; role: string };
 }
 
+/** One account signed in on this browser (GET /auth/accounts, MISS-0206). */
+export interface BrowserAccount {
+  id: number;
+  email: string;
+  name: string;
+  /** Gravatar identifier, computed server-side */
+  avatar_hash: string;
+  workspace_name: string | null;
+  active: boolean;
+  /** `expired`: the password is needed again; `unavailable`: the API did not answer */
+  status: "ok" | "expired" | "unavailable";
+}
+
 export interface User {
   id: number;
   email: string;
   name: string;
   role: string;
+  /** Gravatar identifier of the email (MISS-0206) */
+  avatar_hash?: string;
+  /** only on GET /auth/me (MISS-0206) */
+  workspace_name?: string;
   /** only on GET/PATCH /auth/me: Monday digest of new opportunities (MISS-0196) */
   weekly_opportunities_email?: boolean;
   created_at: string;

@@ -26,6 +26,7 @@ import { Public } from './public.decorator';
 import { AuthUser } from './jwt.strategy';
 import { ClientIp } from './client-ip.throttler.guard';
 import { SignupService } from './signup.service';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 
 /** 10+ chars with a letter and a digit; 72 = bcrypt's input limit */
 const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{10,72}$/;
@@ -127,6 +128,7 @@ export class AuthController {
     private readonly users: UsersService,
     private readonly signup: SignupService,
     private readonly sessions: SessionsService,
+    private readonly workspaces: WorkspacesService,
   ) {}
 
   /** Always the same answer: whether the email already exists is not disclosed. */
@@ -197,7 +199,10 @@ export class AuthController {
   @Get('me')
   async me(@Req() req: { user: AuthUser }) {
     const user = await this.users.findById(req.user.userId);
-    return user ? this.users.toMe(user) : req.user;
+    if (!user) return req.user;
+    // shown next to the account in the switcher (MISS-0206)
+    const workspace = await this.workspaces.get(req.user.workspaceId);
+    return { ...this.users.toMe(user), workspace_name: workspace.name };
   }
 
   @Patch('me')

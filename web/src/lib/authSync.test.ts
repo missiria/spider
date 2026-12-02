@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  AUTH_CHANNEL,
   HEARTBEAT_MS,
   announceSignOut,
+  announceSwitch,
   onSignOutElsewhere,
   startHeartbeat,
 } from "./authSync";
@@ -29,6 +31,25 @@ describe("authSync (MISS-0199)", () => {
     announceSignOut();
     await new Promise((r) => setTimeout(r, 20));
     expect(seen).toHaveBeenCalledTimes(1);
+  });
+
+  it("an account switch reloads the other tabs, not the tab that switched (MISS-0206)", async () => {
+    const signedOut = vi.fn();
+    const switched = vi.fn();
+    const stop = onSignOutElsewhere(signedOut, switched);
+
+    // another tab of this browser switched account
+    const otherTab = new BroadcastChannel(AUTH_CHANNEL);
+    otherTab.postMessage("switched");
+    await vi.waitFor(() => expect(switched).toHaveBeenCalledTimes(1));
+    expect(signedOut).not.toHaveBeenCalled();
+
+    // this tab switches: it navigates by itself and must not react to its own message
+    announceSwitch();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(switched).toHaveBeenCalledTimes(1);
+    otherTab.close();
+    stop();
   });
 
   it("heartbeats only while visible, and re-checks on return and on back/forward restore", () => {

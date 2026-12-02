@@ -10,6 +10,14 @@
 export const AUTH_CHANNEL = "spider-auth";
 export const HEARTBEAT_MS = 2 * 60_000;
 const SIGNED_OUT = "signed-out";
+const SWITCHED = "switched";
+
+/**
+ * A BroadcastChannel message also reaches the other channel objects of the page that sent
+ * it. The tab that switches account is already reloading on the right page, so it ignores
+ * the echo of its own announcement.
+ */
+let switchedHere = false;
 
 function channel(): BroadcastChannel | null {
   try {
@@ -32,12 +40,34 @@ export function announceSignOut(): void {
   }
 }
 
-/** Calls `onSignedOut` when another tab signs out. Returns the unsubscribe function. */
-export function onSignOutElsewhere(onSignedOut: () => void): () => void {
+/**
+ * Tell the other tabs that this browser now works as another account (MISS-0206): they hold
+ * the previous account's data and must reload before showing or sending anything else.
+ */
+export function announceSwitch(): void {
+  switchedHere = true;
+  const ch = channel();
+  if (!ch) return;
+  try {
+    ch.postMessage(SWITCHED);
+  } finally {
+    ch.close();
+  }
+}
+
+/**
+ * Calls `onSignedOut` when another tab signs out and `onSwitched` when another tab switches
+ * account. Returns the unsubscribe function.
+ */
+export function onSignOutElsewhere(
+  onSignedOut: () => void,
+  onSwitched?: () => void,
+): () => void {
   const ch = channel();
   if (!ch) return () => undefined;
   ch.onmessage = (e: MessageEvent) => {
     if (e.data === SIGNED_OUT) onSignedOut();
+    else if (e.data === SWITCHED && !switchedHere) onSwitched?.();
   };
   return () => ch.close();
 }

@@ -8,6 +8,7 @@ import { In, Repository } from 'typeorm';
 import * as bcrypt from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
 import { WorkspacesService } from '../workspaces/workspaces.service';
+import { avatarHash } from './avatar';
 import { User, UserRole } from './entities/user.entity';
 
 @Injectable()
@@ -89,6 +90,8 @@ export class UsersService {
       name: user.name,
       role: user.role,
       created_at: user.created_at,
+      // Gravatar identifier (MISS-0206)
+      avatar_hash: avatarHash(user.email),
     };
   }
 

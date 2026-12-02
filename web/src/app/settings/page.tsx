@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { toast } from "react-toastify";
+import { Avatar } from "@/components/Avatar";
 import { AppShell } from "@/components/AppShell";
 import {
   AlertsSettings,
@@ -99,6 +100,27 @@ export default function SettingsPage() {
             <p className="mt-1 text-sm text-muted">
               Your account and how Spider looks on this device.
             </p>
+            <div className="mt-5 flex items-center gap-3 text-sm">
+              <Avatar
+                size="lg"
+                hash={me.avatar_hash}
+                name={me.name}
+                email={me.email}
+              />
+              <p className="text-muted">
+                Your picture comes from{" "}
+                <a
+                  href="https://gravatar.com"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-primary hover:underline"
+                >
+                  Gravatar
+                </a>
+                , matched on your account email. Without one, Spider shows your
+                initials.
+              </p>
+            </div>
             <form onSubmit={save} className="mt-5 grid gap-5 md:grid-cols-2">
               <label className="block text-sm">
                 <span className="text-muted">Account name</span>

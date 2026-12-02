@@ -255,7 +255,9 @@ test.describe("Spider smoke", () => {
       "Preview Entity LTD",
     );
     await expect(page.getByText("Preview (unsaved changes)")).toBeVisible();
-    await page.getByRole("button", { name: "Sign out" }).click();
+    // MISS-0206: sign out lives in the top-right account menu
+    await page.getByRole("button", { name: /^Account/ }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page).toHaveURL(/\/login$/);
     await page.goto("/");
     await expect(page).toHaveURL(/\/login$/);

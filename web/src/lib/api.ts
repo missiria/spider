@@ -1,10 +1,11 @@
 import axios, { AxiosError } from "axios";
 import type { PageSize } from "./pagination";
-import { announceSignOut } from "./authSync";
+import { announceSignOut, announceSwitch } from "./authSync";
 import { clearStoredFilters } from "./persistedFilter";
 import { pollScan } from "./scanResults";
 import type {
   AuthResponse,
+  BrowserAccount,
   FleetOverview,
   FleetSeries,
   AlertEventRow,
@@ -79,7 +80,9 @@ async function accountAction<T = void>(
     body: JSON.stringify(body),
   });
   if (res.ok) {
-    return (res.status === 204 ? undefined : await res.json().catch(() => undefined)) as T;
+    return (
+      res.status === 204 ? undefined : await res.json().catch(() => undefined)
+    ) as T;
   }
   const data = (await res.json().catch(() => ({}))) as {
     message?: string | string[];
@@ -103,19 +106,104 @@ export const registerAccount = (body: {
   next?: string;
 }) => accountAction("register", body);
 export const verifyEmail = (token: string, password: string) =>
-  accountAction<{ status: "pending" | "approved" } | undefined>("verify-email", { token, password });
+  accountAction<{ status: "pending" | "approved" } | undefined>(
+    "verify-email",
+    { token, password },
+  );
 export const requestPasswordReset = (email: string) =>
   accountAction("forgot-password", { email });
 export const resetPassword = (token: string, password: string) =>
   accountAction("reset-password", { token, password });
 
-export async function endSession(): Promise<void> {
+/**
+ * Signs the active account out of this browser. Resolves to `true` when another account of
+ * this browser took over (MISS-0206): the caller then reloads the app instead of /login.
+ * `expired` = the session died on its own (401): the account stays listed, nobody takes over.
+ */
+export async function endSession(
+  opts: { expired?: boolean } = {},
+): Promise<boolean> {
   // list filters are remembered for the login session only (MISS-0189)
   clearStoredFilters();
-  await fetch("/auth/session", { method: "DELETE" }).catch(() => undefined);
+  const res = await fetch(`/auth/session${opts.expired ? "?expired=1" : ""}`, {
+    method: "DELETE",
+  }).catch(() => null);
+  let takenOver = false;
+  try {
+    const data = (await res?.json()) as { next?: boolean } | undefined;
+    takenOver = data?.next === true;
+  } catch {
+    takenOver = false;
+  }
   // other tabs leave the app now rather than at their next poll (MISS-0199)
   announceSignOut();
+  return takenOver;
 }
+
+// ---- account switcher (MISS-0206) -----------------------------------------
+
+/** Accounts signed in on this browser. Tokens stay in httpOnly cookies. */
+export async function listAccounts(): Promise<BrowserAccount[]> {
+  const res = await fetch("/auth/accounts", { cache: "no-store" });
+  if (!res.ok) throw new Error("Could not load accounts");
+  const data = (await res.json()) as { accounts?: BrowserAccount[] };
+  return data.accounts ?? [];
+}
+
+/** Thrown by switchAccount when the target account needs its password again. */
+export class AccountExpiredError extends Error {}
+
+/**
+ * Makes another signed-in account the active one. The caller must then do a full page load:
+ * nothing of the previous account may stay in memory.
+ */
+export async function switchAccount(id: number): Promise<void> {
+  const res = await fetch("/auth/accounts", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as {
+      message?: string;
+      code?: string;
+    };
+    if (data.code === "expired") throw new AccountExpiredError(data.message);
+    throw new Error(data.message ?? "Could not switch account");
+  }
+  clearStoredFilters();
+  announceSwitch();
+}
+
+/** Removes an account that is not the active one from this browser. */
+export async function forgetAccount(id: number): Promise<void> {
+  const res = await fetch(`/auth/accounts?id=${id}`, { method: "DELETE" });
+  if (!res.ok) throw new Error("Could not remove the account");
+}
+
+export async function endAllSessions(): Promise<void> {
+  clearStoredFilters();
+  await fetch("/auth/accounts", { method: "DELETE" }).catch(() => undefined);
+  announceSignOut();
+}
+
+/**
+ * Where the app reopens after a switch: the same module when it is a top-level one, else
+ * Overview. Never a detail page: its id belongs to the previous account's workspace.
+ */
+export function landingAfterSwitch(pathname: string): string {
+  const section = `/${pathname.split("/")[1] ?? ""}`;
+  return SWITCH_LANDINGS.includes(section) ? section : "/";
+}
+
+const SWITCH_LANDINGS = [
+  "/properties",
+  "/opportunities",
+  "/indexing",
+  "/reports",
+  "/transfers",
+  "/settings",
+];
 
 export const AUTH_PAGES = [
   "/login",
@@ -135,7 +223,8 @@ api.interceptors.response.use(
   (error: AxiosError) => {
     if (error.response?.status === 401 && typeof window !== "undefined") {
       if (!AUTH_PAGES.some((p) => window.location.pathname.startsWith(p))) {
-        void endSession().then(() => {
+        // the account stays in the switcher as expired; no other account takes over silently
+        void endSession({ expired: true }).then(() => {
           window.location.href = "/login";
         });
       }
@@ -351,6 +440,7 @@ export const revokeUserSessions = (id: number) =>
 export interface PendingSignup {
   id: number;
   email: string;
+  avatar_hash?: string;
   name: string;
   company: string | null;
   created_at: string;
@@ -374,6 +464,7 @@ export interface AdminOverview {
 export interface AdminAccount {
   id: number;
   email: string;
+  avatar_hash?: string;
   name: string;
   company: string | null;
   role: "admin" | "member";
@@ -710,15 +801,25 @@ export const refreshAllIndexing = () =>
 // ---- MISS-0204: property ownership transfer ---------------------------------
 
 export const getPropertyTransfer = (propertyId: number) =>
-  api.get<PropertyTransferState>(`/properties/${propertyId}/transfer`).then((r) => r.data);
+  api
+    .get<PropertyTransferState>(`/properties/${propertyId}/transfer`)
+    .then((r) => r.data);
 
 export const unlockPropertyTransfer = (propertyId: number) =>
-  api.post<PropertyTransferState>(`/properties/${propertyId}/transfer/unlock`).then((r) => r.data);
+  api
+    .post<PropertyTransferState>(`/properties/${propertyId}/transfer/unlock`)
+    .then((r) => r.data);
 
 export const lockPropertyTransfer = (propertyId: number) =>
-  api.post<PropertyTransferState>(`/properties/${propertyId}/transfer/lock`).then((r) => r.data);
+  api
+    .post<PropertyTransferState>(`/properties/${propertyId}/transfer/lock`)
+    .then((r) => r.data);
 
-export const inviteTransfer = (propertyId: number, email: string, emailConfirm: string) =>
+export const inviteTransfer = (
+  propertyId: number,
+  email: string,
+  emailConfirm: string,
+) =>
   api
     .post<PropertyTransferState>(`/properties/${propertyId}/transfer/invite`, {
       email,
@@ -727,21 +828,32 @@ export const inviteTransfer = (propertyId: number, email: string, emailConfirm: 
     .then((r) => r.data);
 
 export const resendTransfer = (id: number) =>
-  api.post<PropertyTransferState>(`/transfers/${id}/resend`).then((r) => r.data);
+  api
+    .post<PropertyTransferState>(`/transfers/${id}/resend`)
+    .then((r) => r.data);
 
 export const cancelTransfer = (id: number) =>
-  api.post<PropertyTransferState>(`/transfers/${id}/cancel`).then((r) => r.data);
+  api
+    .post<PropertyTransferState>(`/transfers/${id}/cancel`)
+    .then((r) => r.data);
 
 export const getTransfers = (direction: "outgoing" | "incoming") =>
-  api.get<{ items: Transfer[] }>("/transfers", { params: { direction } }).then((r) => r.data.items);
+  api
+    .get<{ items: Transfer[] }>("/transfers", { params: { direction } })
+    .then((r) => r.data.items);
 
 export const getTransferEvents = (id: number) =>
-  api.get<{ items: TransferEvent[] }>(`/transfers/${id}/events`).then((r) => r.data.items);
+  api
+    .get<{ items: TransferEvent[] }>(`/transfers/${id}/events`)
+    .then((r) => r.data.items);
 
 export const previewTransfer = (code: string) =>
   api.post<TransferPreview>("/transfers/preview", { code }).then((r) => r.data);
 
 export const acceptTransfer = (code: string) =>
   api
-    .post<{ status: "completed"; property_id: number; transfer_id: number }>("/transfers/accept", { code })
+    .post<{ status: "completed"; property_id: number; transfer_id: number }>(
+      "/transfers/accept",
+      { code },
+    )
     .then((r) => r.data);
