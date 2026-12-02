@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { RefreshCw, X } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { Avatar } from "@/components/Avatar";
 import { ScanResultsDialog } from "@/components/ScanResultsDialog";
 import { TablePagination } from "@/components/TablePagination";
 import { Button, Card, EmptyState, ErrorBox, Spinner } from "@/components/ui";
@@ -94,6 +95,7 @@ export default function OpportunitiesPage() {
 
   const propertyName = useMemo(() => new Map(properties.map((p) => [p.id, p.display_name])), [properties]);
   const userName = useMemo(() => new Map(users.map((u) => [u.id, u.name])), [users]);
+  const userById = useMemo(() => new Map(users.map((u) => [u.id, u])), [users]);
 
   const scan = async () => {
     // a second click before the re-render must not start a second scan
@@ -248,7 +250,12 @@ export default function OpportunitiesPage() {
                     <span>First seen {formatDate(o.first_seen_at)}</span>
                     <span>Last seen {formatDateTime(o.last_seen_at)}</span>
                     {o.due_date && <span className={isOverdue(o.due_date, o.status) ? "text-danger" : ""}>Due {o.due_date}{isOverdue(o.due_date, o.status) ? " · overdue" : ""}</span>}
-                    {o.assignee_id && <span>Assigned to {userName.get(o.assignee_id) ?? `user #${o.assignee_id}`}</span>}
+                    {o.assignee_id && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Avatar size="sm" hash={userById.get(o.assignee_id)?.avatar_hash} name={userById.get(o.assignee_id)?.name} email={userById.get(o.assignee_id)?.email} />
+                        Assigned to {userName.get(o.assignee_id) ?? `user #${o.assignee_id}`}
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-col gap-2 text-sm">
