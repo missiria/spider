@@ -5,6 +5,7 @@ import { EmailBrandLink } from "@/components/EmailBrandLink";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import { AppShell } from "@/components/AppShell";
+import { Avatar } from "@/components/Avatar";
 import { SignupsCard } from "@/components/SignupsCard";
 import { SuperAdminLink } from "@/components/SuperAdminLink";
 import { Button, Card, ErrorBox, Spinner } from "@/components/ui";
@@ -369,18 +370,26 @@ export default function SystemPage() {
                   key={u.id}
                   className="flex items-center justify-between gap-3 py-2"
                 >
-                  <div>
-                    <div>
-                      {u.name}{" "}
-                      <span className="text-xs text-muted">· {u.role}</span>
-                    </div>
-                    <div className="text-xs text-muted">
-                      {u.email} · since {formatDateTime(u.created_at)}
-                    </div>
-                    <PresenceBadge
-                      presence={u.presence}
-                      showSessions={isAdmin}
+                  <div className="flex min-w-0 items-start gap-3">
+                    <Avatar
+                      hash={u.avatar_hash}
+                      name={u.name}
+                      email={u.email}
+                      className="mt-0.5"
                     />
+                    <div className="min-w-0">
+                      <div>
+                        {u.name}{" "}
+                        <span className="text-xs text-muted">· {u.role}</span>
+                      </div>
+                      <div className="text-xs text-muted">
+                        {u.email} · since {formatDateTime(u.created_at)}
+                      </div>
+                      <PresenceBadge
+                        presence={u.presence}
+                        showSessions={isAdmin}
+                      />
+                    </div>
                   </div>
                   {isAdmin && me?.id !== u.id && (
                     <div className="flex gap-2">

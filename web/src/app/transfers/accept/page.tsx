@@ -103,7 +103,8 @@ function Accept() {
 
   const switchAccount = async () => {
     await endSession();
-    window.location.href = `/login?next=${next}`;
+    // add=1: the login page stays reachable when another account of this browser took over
+    window.location.href = `/login?add=1&next=${next}`;
   };
 
   const accept = async () => {

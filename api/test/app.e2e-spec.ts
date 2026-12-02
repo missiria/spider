@@ -13,7 +13,7 @@ import request = require('supertest');
 import { DataSource } from 'typeorm';
 import { SchedulerRegistry } from '@nestjs/schedule';
 import { getStorageToken } from '@nestjs/throttler';
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import * as nodeHttp from 'node:http';
 import { MailerService } from '../src/integrations/mailer.service';
 import { jpegHeader, solidPng } from '../src/testing/images.helper-spec';
@@ -2702,6 +2702,59 @@ describe('Spider API (e2e)', () => {
       .post('/admin/accounts/999999/deactivate')
       .set(auth())
       .expect(404);
+  });
+
+  it('account switcher: accounts of one browser are independent sessions, each with its avatar (MISS-0206)', async () => {
+    const workspaces = app.get(WorkspacesService);
+    const users = app.get(UsersService);
+    const login = async (email: string, password: string) =>
+      (await http.post('/auth/login').send({ email, password }).expect(200))
+        .body.token as string;
+    const as = (t: string) => ({ Authorization: `Bearer ${t}` });
+    const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+
+    const other = await workspaces.create('switch-tenant', 'Switch tenant');
+    await users.create({
+      email: 'switch-b@example.com',
+      password: 'Switch-b-pass-123',
+      name: 'Switch B',
+      role: 'admin',
+      workspaceId: other.id,
+    });
+
+    // two accounts signed in side by side, as the web app stores them
+    const a = await login('e2e-admin@example.com', 'E2e-admin-pass-123');
+    const b = await login('switch-b@example.com', 'Switch-b-pass-123');
+
+    // each token answers for its own account and workspace only
+    const meA = await http.get('/auth/me').set(as(a)).expect(200);
+    const meB = await http.get('/auth/me').set(as(b)).expect(200);
+    expect(meA.body.email).toBe('e2e-admin@example.com');
+    expect(meB.body.email).toBe('switch-b@example.com');
+    expect(meB.body.workspace_name).toBe('Switch tenant');
+    expect(meA.body.workspace_name).not.toBe('Switch tenant');
+
+    // Gravatar identifier computed by the API; the address itself never goes to Gravatar
+    expect(meB.body.avatar_hash).toBe(sha256('switch-b@example.com'));
+    const members = await http.get('/users').set(as(b)).expect(200);
+    expect(
+      (members.body.items as { email: string; avatar_hash: string }[]).map(
+        (u) => [u.email, u.avatar_hash],
+      ),
+    ).toEqual([['switch-b@example.com', sha256('switch-b@example.com')]]);
+
+    // signing one account out leaves the other signed in
+    await http.post('/auth/logout').set(as(b)).expect(204);
+    await http.get('/auth/me').set(as(b)).expect(401);
+    await http.get('/auth/me').set(as(a)).expect(200);
+
+    // revoking one account's sessions expires only that account on every browser
+    const b1 = await login('switch-b@example.com', 'Switch-b-pass-123');
+    const b2 = await login('switch-b@example.com', 'Switch-b-pass-123');
+    await http.post('/auth/revoke-sessions').set(as(b1)).expect(204);
+    await http.get('/auth/me').set(as(b1)).expect(401);
+    await http.get('/auth/me').set(as(b2)).expect(401);
+    await http.get('/auth/me').set(as(a)).expect(200);
   });
 
   it('weekly opportunities email: /auth/me opt-out, tenant-scoped digest, once per week (MISS-0196)', async () => {

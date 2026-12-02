@@ -1,20 +1,32 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 
-import { SESSION_COOKIE } from "@/lib/session";
+import {
+  SESSION_COOKIE,
+  MAX_ACCOUNTS,
+  addAccount,
+  hasRoomFor,
+  readClaims,
+  removeAccount,
+} from "@/lib/session";
 import { API_URL, clientIpHeaders, rejectCrossSite } from "@/lib/authProxy";
-const MAX_AGE = 60 * 60 * 24; // matches JWT_EXPIRES_IN=24h
+import {
+  endToken,
+  profileOf,
+  storedAccounts,
+  writeAccounts,
+  writeActive,
+} from "@/lib/accountsServer";
 
-function cookieOptions(req: NextRequest) {
-  const secure =
-    req.nextUrl.protocol === "https:" || process.env.NODE_ENV === "production";
-  return { httpOnly: true, sameSite: "lax" as const, secure, path: "/" };
-}
+const FULL_MESSAGE = `This browser already holds ${MAX_ACCOUNTS} accounts. Sign out of one, then add this one.`;
 
 /**
  * Performs the login server-side: credentials go to the API, the returned JWT is written
  * into an httpOnly cookie and never reaches browser JavaScript. The API's own login
  * throttle still applies (client IP forwarded).
+ *
+ * MISS-0206: the account that signs in becomes the active one and joins the accounts of this
+ * browser; the ones already signed in stay available in the account switcher.
  */
 export async function POST(req: NextRequest) {
   const blocked = rejectCrossSite(req);
@@ -36,6 +48,12 @@ export async function POST(req: NextRequest) {
       { message: "Email and password are required" },
       { status: 400 },
     );
+  }
+
+  const accounts = storedAccounts(req);
+  const now = Math.floor(Date.now() / 1000);
+  if (!hasRoomFor(accounts, body.email, now)) {
+    return NextResponse.json({ message: FULL_MESSAGE }, { status: 409 });
   }
 
   let upstream: Response;
@@ -68,32 +86,61 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const next = addAccount(accounts, data.token, now);
+  if (!next) {
+    // the account was not in the list under this email and the browser is full
+    await endToken(req, data.token);
+    return NextResponse.json({ message: FULL_MESSAGE }, { status: 409 });
+  }
+  // the token this sign-in replaces is ended, not left alive until it expires
+  const replaced = accounts.find(
+    (t) => readClaims(t)?.id === readClaims(data.token as string)?.id,
+  );
+  if (replaced && replaced !== data.token) await endToken(req, replaced);
+
   const res = NextResponse.json({ ok: true, user: data.user ?? null });
-  res.cookies.set(SESSION_COOKIE, data.token, {
-    ...cookieOptions(req),
-    maxAge: MAX_AGE,
-  });
+  writeActive(req, res, data.token);
+  writeAccounts(req, res, next);
   return res;
 }
 
 /**
- * Sign-out of this browser. The API is told first so the token stops working server-side
- * and the member shows offline at once (MISS-0199); the cookie is cleared even when the
- * API is unreachable or the token was already dead.
+ * Sign-out of the active account on this browser. The API is told first so the token stops
+ * working server-side and the member shows offline at once (MISS-0199); the cookie is cleared
+ * even when the API is unreachable or the token was already dead.
+ *
+ * MISS-0206: the account leaves the browser's list and the next account that still has a
+ * valid session becomes active (`next: true`). `?expired=1` is the 401 path: the session
+ * died on its own, so the account stays listed as expired and no other account is activated
+ * behind the user's back.
  */
 export async function DELETE(req: NextRequest) {
   const blocked = rejectCrossSite(req);
   if (blocked) return blocked;
   const token = req.cookies.get(SESSION_COOKIE)?.value;
-  if (token) {
-    await fetch(`${API_URL}/auth/logout`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, ...clientIpHeaders(req) },
-      cache: "no-store",
-      signal: AbortSignal.timeout(5_000),
-    }).catch(() => undefined);
+  const accounts = storedAccounts(req);
+
+  if (req.nextUrl.searchParams.get("expired") === "1") {
+    const res = NextResponse.json({ ok: true, next: false });
+    writeActive(req, res, null);
+    return res;
   }
-  const res = NextResponse.json({ ok: true });
-  res.cookies.set(SESSION_COOKIE, "", { ...cookieOptions(req), maxAge: 0 });
+
+  if (token) await endToken(req, token);
+  const activeId = token ? readClaims(token)?.id : undefined;
+  const remaining =
+    activeId === undefined ? accounts : removeAccount(accounts, activeId);
+
+  let successor: string | null = null;
+  for (const candidate of remaining) {
+    if (typeof (await profileOf(req, candidate)) === "object") {
+      successor = candidate;
+      break;
+    }
+  }
+
+  const res = NextResponse.json({ ok: true, next: successor !== null });
+  writeActive(req, res, successor);
+  writeAccounts(req, res, remaining);
   return res;
 }

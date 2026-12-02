@@ -1,3 +1,4 @@
+import { avatarHash } from '../users/avatar';
 import {
   BadRequestException,
   Injectable,
@@ -67,6 +68,7 @@ export class AdminService {
       .getRawMany<Record<string, unknown>>();
     return rows.map((r) => ({
       ...r,
+      avatar_hash: avatarHash(String(r.email ?? '')),
       is_active: Boolean(Number(r.is_active)),
     }));
   }

@@ -21,6 +21,7 @@ import {
 import { PasswordReset, TokenPurpose } from './entities/password-reset.entity';
 import { PropertyTransfer } from '../transfers/entities/property-transfer.entity';
 import { isTransferNext } from '../transfers/transfer-rules';
+import { avatarHash } from '../users/avatar';
 
 export const RESET_TTL_MS = 30 * 60_000;
 export const VERIFY_TTL_MS = 24 * 60 * 60_000;
@@ -196,6 +197,7 @@ export class SignupService {
     return rows.map((u) => ({
       id: u.id,
       email: u.email,
+      avatar_hash: avatarHash(u.email),
       name: u.name,
       company: u.company,
       created_at: u.created_at,

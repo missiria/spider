@@ -69,7 +69,9 @@ function ResetForm() {
       setBusy(true);
       try {
         await resetPassword(token, password);
-        await endSession();
+        // every session of that account is revoked; another account of this browser must not
+        // take over silently (MISS-0206)
+        await endSession({ expired: true });
         setDone(true);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));

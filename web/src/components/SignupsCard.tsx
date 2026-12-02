@@ -3,6 +3,7 @@
 import axios from "axios";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "react-toastify";
+import { Avatar } from "@/components/Avatar";
 import { Button, Card } from "@/components/ui";
 import {
   approveSignup,
@@ -72,6 +73,7 @@ export function SignupsCard() {
         <ul className="mt-4 divide-y divide-border">
           {items.map((s) => (
             <li key={s.id} className="flex flex-wrap items-center gap-3 py-3">
+              <Avatar hash={s.avatar_hash} name={s.name} email={s.email} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-medium">
                   {s.name}

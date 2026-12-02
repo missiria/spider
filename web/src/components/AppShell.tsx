@@ -10,13 +10,13 @@ import {
   Inbox,
   ListChecks,
   LayoutDashboard,
-  LogOut,
   PanelLeftClose,
   PanelLeftOpen,
   ArrowRightLeft,
   Settings,
 } from "lucide-react";
-import { endSession, getMe } from "@/lib/api";
+import { getMe } from "@/lib/api";
+import { AccountMenu } from "@/components/AccountMenu";
 import { onSignOutElsewhere, startHeartbeat } from "@/lib/authSync";
 import { SpiderLogo } from "@/components/SpiderLogo";
 
@@ -52,8 +52,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // MISS-0199: leave at once when another tab signs out; heartbeat keeps presence fresh and
   // re-checks the session when the tab comes back (a 401 sends the tab to /login)
   useEffect(() => {
-    const stopListening = onSignOutElsewhere(() =>
-      window.location.replace("/login"),
+    // signed out elsewhere: /login sends the tab back to the app when another account of
+    // this browser took over; switched elsewhere: reload as the new account (MISS-0206)
+    const stopListening = onSignOutElsewhere(
+      () => window.location.replace("/login"),
+      () => window.location.replace("/"),
     );
     const stopHeartbeat = startHeartbeat(() => {
       void getMe().catch(() => undefined);
@@ -74,13 +77,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       }
       return next;
     });
-  };
-
-  // full navigation, not router.push: drops the client router cache so Back cannot
-  // bring the signed-in screens back with their old data (MISS-0199)
-  const logout = async () => {
-    await endSession();
-    window.location.replace("/login");
   };
 
   const ToggleIcon = collapsed ? PanelLeftOpen : PanelLeftClose;
@@ -139,22 +135,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             );
           })}
         </nav>
-        <div
-          className={`border-t border-border ${collapsed ? "flex justify-center p-2" : "p-3"}`}
-        >
-          <button
-            type="button"
-            onClick={logout}
-            title={collapsed ? "Sign out" : undefined}
-            className={`flex items-center gap-3 rounded-md text-sm text-muted hover:bg-surface-muted hover:text-foreground ${collapsed ? "justify-center p-2" : "w-full px-3 py-2"}`}
-          >
-            <LogOut className="h-4 w-4 shrink-0" aria-hidden />
-            {!collapsed && "Sign out"}
-            {collapsed && <span className="sr-only">Sign out</span>}
-          </button>
-        </div>
       </aside>
-      <main className="min-w-0 flex-1 px-6 py-6 lg:px-8">{children}</main>
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-end border-b border-border bg-surface px-4 lg:px-8">
+          <AccountMenu />
+        </header>
+        <main className="min-w-0 flex-1 px-6 py-6 lg:px-8">{children}</main>
+      </div>
     </div>
   );
 }
