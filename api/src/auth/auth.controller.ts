@@ -55,6 +55,12 @@ class RegisterDto {
   @MaxLength(120)
   @Matches(NO_CONTROL_CHARS, { message: NO_CONTROL_CHARS_MESSAGE })
   company?: string;
+
+  /** MISS-0204: where to go after confirming; only an accept-transfer path is kept */
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  next?: string;
 }
 
 class ForgotPasswordDto {
@@ -137,9 +143,9 @@ export class AuthController {
   @Public()
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @Post('verify-email')
-  @HttpCode(204)
-  async verifyEmail(@Body() body: VerifyEmailDto) {
-    await this.signup.verifyEmail(body.token, body.password);
+  @HttpCode(200)
+  verifyEmail(@Body() body: VerifyEmailDto) {
+    return this.signup.verifyEmail(body.token, body.password);
   }
 
   @Public()

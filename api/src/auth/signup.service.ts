@@ -19,6 +19,8 @@ import {
   WorkspacesService,
 } from '../workspaces/workspaces.service';
 import { PasswordReset, TokenPurpose } from './entities/password-reset.entity';
+import { PropertyTransfer } from '../transfers/entities/property-transfer.entity';
+import { isTransferNext } from '../transfers/transfer-rules';
 
 export const RESET_TTL_MS = 30 * 60_000;
 export const VERIFY_TTL_MS = 24 * 60 * 60_000;
@@ -56,6 +58,8 @@ export class SignupService {
     private readonly workspaceRepo: Repository<Workspace>,
     @InjectRepository(WorkspaceMember)
     private readonly members: Repository<WorkspaceMember>,
+    @InjectRepository(PropertyTransfer)
+    private readonly transfers: Repository<PropertyTransfer>,
     private readonly workspaces: WorkspacesService,
     private readonly mailer: MailerService,
     config: ConfigService,
@@ -73,6 +77,8 @@ export class SignupService {
     email: string;
     password: string;
     company?: string;
+    /** MISS-0204: only an accept-transfer path is kept (see isTransferNext) */
+    next?: string;
   }): Promise<void> {
     const email = input.email.trim().toLowerCase();
     const hash = await bcrypt.hash(input.password, 10);
@@ -116,6 +122,8 @@ export class SignupService {
     this.logger.log(`register: unverified user=${user.id}`);
     const token = await this.issueToken(user, 'verify', VERIFY_TTL_MS);
     if (!token) return;
+    const invited = await this.hasLiveTransferInvite(email);
+    const next = invited && isTransferNext(input.next) ? input.next : null;
     this.background(
       this.mailer.send({
         to: [user.email],
@@ -124,9 +132,11 @@ export class SignupService {
           `Hi ${user.name},`,
           '',
           'Confirm this address to finish your Spider account request (link valid 24 hours):',
-          `${this.publicUrl}/verify-email?token=${token}`,
+          `${this.publicUrl}/verify-email?token=${token}${next ? `&next=${encodeURIComponent(next)}` : ''}`,
           '',
-          'After you confirm, an admin approves your account (usually within one business day); we will email you once you can sign in.',
+          invited
+            ? 'A property transfer is waiting for this address: once you confirm, your account is ready and you can sign in to accept it.'
+            : 'After you confirm, an admin approves your account (usually within one business day); we will email you once you can sign in.',
           'If you did not ask for a Spider account, ignore this email.',
         ].join('\n'),
       }),
@@ -139,7 +149,10 @@ export class SignupService {
    * stranger re-registered the address in between, the owner's password does not match and
    * nothing is confirmed. A wrong password does not consume the link.
    */
-  async verifyEmail(token: string, password: string): Promise<void> {
+  async verifyEmail(
+    token: string,
+    password: string,
+  ): Promise<{ status: 'pending' | 'approved' }> {
     const found = await this.consumable(token, 'verify');
     if (!found || found.user.approval_status !== 'unverified') {
       throw new BadRequestException(
@@ -152,11 +165,24 @@ export class SignupService {
         'That is not the password of this signup. Use the one you chose when you signed up, or sign up again.',
       );
     }
+    // MISS-0204: an owner invited this verified address to take over a property, so the
+    // account does not wait for an operator: it gets its own workspace like an approval would.
+    // Nothing is transferred here; the recipient still signs in and accepts with the code.
+    if (await this.hasLiveTransferInvite(user.email)) {
+      await this.retireTokens(user.id, 'verify');
+      await this.provisionWorkspace(user);
+      this.logger.log(
+        `verify: auto-approved via transfer invite user=${user.id}`,
+      );
+      this.background(this.notifyOperators(user, 'transfer'));
+      return { status: 'approved' };
+    }
     user.approval_status = 'pending';
     await this.users.save(user);
     await this.retireTokens(user.id, 'verify');
     this.logger.log(`verify: pending user=${user.id}`);
     this.background(this.notifyOperators(user));
+    return { status: 'pending' };
   }
 
   // ---- approval (operator only) -----------------------------------------
@@ -182,16 +208,7 @@ export class SignupService {
   ): Promise<{ workspace: { id: number; slug: string } }> {
     await this.assertOperator();
     const user = await this.pendingUser(id);
-    const name = user.company || `${user.name}'s workspace`;
-    const ws = await this.workspaceRepo.save(
-      this.workspaceRepo.create({ slug: await this.freeSlug(name), name }),
-    );
-    await this.members.save(
-      this.members.create({ workspace_id: ws.id, user_id: user.id }),
-    );
-    user.approval_status = 'approved';
-    user.role = 'admin';
-    await this.users.save(user);
+    const ws = await this.provisionWorkspace(user);
     this.logger.log(`approve: user=${user.id} workspace=${ws.id}`);
     this.background(
       this.mailer.send({
@@ -362,6 +379,33 @@ export class SignupService {
     }
   }
 
+  /** The user's own workspace with them as its admin; the account can sign in afterwards. */
+  private async provisionWorkspace(user: User): Promise<Workspace> {
+    const name = user.company || `${user.name}'s workspace`;
+    const ws = await this.workspaceRepo.save(
+      this.workspaceRepo.create({ slug: await this.freeSlug(name), name }),
+    );
+    await this.members.save(
+      this.members.create({ workspace_id: ws.id, user_id: user.id }),
+    );
+    user.approval_status = 'approved';
+    user.role = 'admin';
+    await this.users.save(user);
+    return ws;
+  }
+
+  private async hasLiveTransferInvite(email: string): Promise<boolean> {
+    return (
+      (await this.transfers.count({
+        where: {
+          recipient_email: email.trim().toLowerCase(),
+          status: 'pending',
+          expires_at: MoreThan(new Date()),
+        },
+      })) > 0
+    );
+  }
+
   private async pendingUser(id: number): Promise<User> {
     const user = await this.users.findOne({
       where: { id, approval_status: 'pending' },
@@ -385,7 +429,7 @@ export class SignupService {
     return `${base}-${randomBytes(4).toString('hex')}`;
   }
 
-  private async notifyOperators(user: User): Promise<void> {
+  private async notifyOperators(user: User, via?: 'transfer'): Promise<void> {
     const ws = await this.workspaceRepo.findOne({
       where: { slug: DEFAULT_WORKSPACE_SLUG },
     });
@@ -400,12 +444,20 @@ export class SignupService {
     if (!admins.length) return;
     await this.mailer.send({
       to: admins.map((a) => a.email),
-      subject: `New Spider signup: ${user.name}`,
-      text: [
-        `${user.name} <${user.email}>${user.company ? ` (${user.company})` : ''} asked for a Spider account.`,
-        '',
-        `Review it in System → Signups: ${this.publicUrl}/system`,
-      ].join('\n'),
+      subject: via
+        ? `New Spider account (property transfer): ${user.name}`
+        : `New Spider signup: ${user.name}`,
+      text: via
+        ? [
+            `${user.name} <${user.email}>${user.company ? ` (${user.company})` : ''} confirmed their email to receive a property transfer, so the account was approved automatically.`,
+            '',
+            `Members are listed in System: ${this.publicUrl}/system`,
+          ].join('\n')
+        : [
+            `${user.name} <${user.email}>${user.company ? ` (${user.company})` : ''} asked for a Spider account.`,
+            '',
+            `Review it in System → Signups: ${this.publicUrl}/system`,
+          ].join('\n'),
     });
   }
 

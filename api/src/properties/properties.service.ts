@@ -108,6 +108,11 @@ export class PropertiesService {
       'DELETE FROM saved_views WHERE property_id = ?',
       [property.id],
     );
+    // MISS-0204: an open invitation dies with the property (transfers stay as audit rows)
+    await this.dataSource.query(
+      "UPDATE property_transfers SET status = 'cancelled', cancelled_at = NOW() WHERE property_id = ? AND status = 'pending'",
+      [property.id],
+    );
     await this.repo.remove(property);
   }
 

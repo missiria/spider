@@ -13,6 +13,7 @@ import {
   LogOut,
   PanelLeftClose,
   PanelLeftOpen,
+  ArrowRightLeft,
   Settings,
 } from "lucide-react";
 import { endSession, getMe } from "@/lib/api";
@@ -25,6 +26,7 @@ const NAV = [
   { href: "/opportunities", label: "Opportunities", icon: Inbox },
   { href: "/indexing", label: "Indexing", icon: ListChecks },
   { href: "/reports", label: "Reports", icon: FileText },
+  { href: "/transfers", label: "Transfers", icon: ArrowRightLeft },
   { href: "/system", label: "System", icon: Activity },
   { href: "/settings", label: "Settings", icon: Settings },
 ];

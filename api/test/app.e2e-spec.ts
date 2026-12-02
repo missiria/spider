@@ -88,6 +88,8 @@ describe('Spider API (e2e)', () => {
     // clean slate every run, keep the schema
     await ds.query('SET FOREIGN_KEY_CHECKS = 0');
     for (const t of [
+      'property_transfer_events',
+      'property_transfers',
       'indexing_examples',
       'indexing_trend',
       'indexing_reasons',
@@ -2416,7 +2418,7 @@ describe('Spider API (e2e)', () => {
     await http
       .post('/auth/verify-email')
       .send({ token: verifyToken, password: body.password })
-      .expect(204);
+      .expect(200, { status: 'pending' });
     await http
       .post('/auth/verify-email')
       .send({ token: verifyToken, password: body.password })
@@ -2493,7 +2495,7 @@ describe('Spider API (e2e)', () => {
         token: /verify-email\?token=([\w-]+)/.exec(nopeMail.text)![1],
         password: 'Signup-pass-123',
       })
-      .expect(204);
+      .expect(200);
     const again = await http.get('/signups').set(auth()).expect(200);
     const nope = again.body.items.find(
       (u: { email: string }) => u.email === 'nope@example.com',
@@ -2887,5 +2889,708 @@ describe('Spider API (e2e)', () => {
       .post('/opportunities/digest/preview')
       .set({ Authorization: `Bearer ${member}` })
       .expect(403);
+  });
+
+  // ---- MISS-0204 ---------------------------------------------------------
+
+  it('transfer: unlock, invite, accept once; seller loses access; codes are single-use', async () => {
+    const ds = app.get(DataSource);
+    const workspaces = app.get(WorkspacesService);
+    const users = app.get(UsersService);
+    const codeOf = (m: { text: string }) =>
+      /transfers\/accept\?code=([\w-]{43})/.exec(m.text)![1];
+    const login = async (email: string, password: string) => ({
+      Authorization: `Bearer ${(await http.post('/auth/login').send({ email, password }).expect(200)).body.token}`,
+    });
+
+    // seller workspace S (admin + member), buyer workspace B (admin), outsider O
+    const wsS = await workspaces.create('t-seller', 'Seller Co');
+    const wsB = await workspaces.create('t-buyer', 'Buyer Co');
+    const wsO = await workspaces.create('t-other', 'Other Co');
+    await users.create({
+      email: 't-seller@example.com',
+      password: 'Seller-pass-123',
+      name: 'Seller',
+      role: 'admin',
+      workspaceId: wsS.id,
+    });
+    await users.create({
+      email: 't-seller-member@example.com',
+      password: 'Member-pass-123',
+      name: 'S member',
+      role: 'member',
+      workspaceId: wsS.id,
+    });
+    await users.create({
+      email: 't-buyer@example.com',
+      password: 'Buyer-pass-123',
+      name: 'Buyer',
+      role: 'admin',
+      workspaceId: wsB.id,
+    });
+    await users.create({
+      email: 't-other@example.com',
+      password: 'Other-pass-123',
+      name: 'Other',
+      role: 'admin',
+      workspaceId: wsO.id,
+    });
+    const asS = await login('t-seller@example.com', 'Seller-pass-123');
+    const asSm = await login('t-seller-member@example.com', 'Member-pass-123');
+    const asB = await login('t-buyer@example.com', 'Buyer-pass-123');
+    const asO = await login('t-other@example.com', 'Other-pass-123');
+
+    const prop = (
+      await http
+        .post('/properties')
+        .set(asS)
+        .send({ siteUrl: 'www.transfer-me.com' })
+        .expect(201)
+    ).body.property;
+    const other = (
+      await http
+        .post('/properties')
+        .set(asS)
+        .send({ siteUrl: 'www.keep-me.com' })
+        .expect(201)
+    ).body.property;
+    // history + seller-owned objects attached to the property
+    await ds.query(
+      `INSERT INTO daily_metrics (property_id, date, clicks, impressions, ctr, position) VALUES (?, '2026-11-01', 10, 100, 0.1, 3.2), (?, '2026-11-02', 12, 110, 0.11, 3.1)`,
+      [prop.id, prop.id],
+    );
+    await http
+      .post('/views')
+      .set(asS)
+      .send({
+        scope: 'property',
+        property_id: prop.id,
+        name: 'S view',
+        config: { period: { days: 28 } },
+      })
+      .expect(201);
+    const report = (
+      await http
+        .post('/reports')
+        .set(asS)
+        .send({
+          name: 'S report',
+          scope: 'property',
+          property_id: prop.id,
+          config: { period: { days: 28 }, sections: ['overview'] },
+        })
+        .expect(201)
+    ).body;
+    await ds.query(
+      `INSERT INTO report_schedules (workspace_id, report_id, frequency, day, hour, recipients, enabled) VALUES (?, ?, 'weekly', 1, 7, '["t-seller@example.com"]', 1)`,
+      [wsS.id, report.id],
+    );
+    await ds.query(
+      `INSERT INTO alert_rules (workspace_id, name, channel, target, config, enabled) VALUES (?, 'S alert', 'email', '["t-seller@example.com"]', ?, 1)`,
+      [
+        wsS.id,
+        JSON.stringify({
+          opportunity_priorities: ['high'],
+          opportunity_rules: [],
+          property_ids: [prop.id, other.id],
+          sync_failed: true,
+          property_revoked: true,
+        }),
+      ],
+    );
+
+    // owner only: members, other tenants and anonymous callers cannot touch it
+    await http.post(`/properties/${prop.id}/transfer/unlock`).expect(401);
+    await http
+      .post(`/properties/${prop.id}/transfer/unlock`)
+      .set(asSm)
+      .expect(403);
+    await http
+      .post(`/properties/${prop.id}/transfer/unlock`)
+      .set(asO)
+      .expect(404);
+    // locked → no invitation
+    const locked = await http
+      .post(`/properties/${prop.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 't-buyer@example.com',
+        email_confirm: 't-buyer@example.com',
+      })
+      .expect(409);
+    expect(locked.body.code).toBe('locked');
+    const unlocked = await http
+      .post(`/properties/${prop.id}/transfer/unlock`)
+      .set(asS)
+      .expect(200);
+    expect(unlocked.body.unlocked_at).toBeTruthy();
+    expect(unlocked.body.transfer).toBeNull();
+    // unlocking exposes nothing: another tenant still gets 404
+    await http.get(`/properties/${prop.id}`).set(asB).expect(404);
+
+    // invite validation
+    await http
+      .post(`/properties/${prop.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 't-buyer@example.com',
+        email_confirm: 't-buyer@exampl.com',
+      })
+      .expect(400);
+    await http
+      .post(`/properties/${prop.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 'T-Seller@example.com',
+        email_confirm: 't-seller@example.com',
+      })
+      .expect(400);
+    const sameWs = await http
+      .post(`/properties/${prop.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 't-seller-member@example.com',
+        email_confirm: 't-seller-member@example.com',
+      })
+      .expect(409);
+    expect(sameWs.body.code).toBe('same_workspace');
+
+    mails.length = 0;
+    const invited = await http
+      .post(`/properties/${prop.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 'T-Buyer@Example.com',
+        email_confirm: 't-buyer@example.com',
+      })
+      .expect(201);
+    expect(invited.body.transfer).toMatchObject({
+      status: 'pending',
+      recipient_email: 't-buyer@example.com',
+      delivery_status: 'skipped',
+      sender_workspace: 'Seller Co',
+    });
+    expect(mails).toHaveLength(1);
+    expect(mails[0].to).toEqual(['t-buyer@example.com']);
+    const firstCode = codeOf(mails[0]);
+    expect(mails[0].text).toContain(`Transfer code: ${firstCode}`);
+    // only the hash is stored
+    const [row] = await ds.query(
+      'SELECT code_hash FROM property_transfers WHERE id = ?',
+      [invited.body.transfer.id],
+    );
+    expect(row.code_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(
+      JSON.stringify(await ds.query('SELECT * FROM property_transfer_events')),
+    ).not.toContain(firstCode);
+    // one live transfer per property
+    await http
+      .post(`/properties/${prop.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 't-other@example.com',
+        email_confirm: 't-other@example.com',
+      })
+      .expect(409);
+    await expect(
+      ds.query(
+        `INSERT INTO property_transfers (property_id, site_url, source_workspace_id, initiated_by, recipient_email, code_hash, status, expires_at) VALUES (?, 'x', ?, 1, 'x@example.com', REPEAT('a', 64), 'pending', NOW())`,
+        [prop.id, wsS.id],
+      ),
+    ).rejects.toMatchObject({ code: 'ER_DUP_ENTRY' });
+
+    // lists
+    const out = (
+      await http.get('/transfers?direction=outgoing').set(asS).expect(200)
+    ).body.items;
+    expect(out).toHaveLength(1);
+    const inc = (
+      await http.get('/transfers?direction=incoming').set(asB).expect(200)
+    ).body.items;
+    expect(inc.map((t: { id: number }) => t.id)).toEqual([
+      invited.body.transfer.id,
+    ]);
+    expect(
+      (await http.get('/transfers?direction=incoming').set(asO).expect(200))
+        .body.items,
+    ).toEqual([]);
+
+    // resend replaces the code: the first one dies
+    mails.length = 0;
+    await http
+      .post(`/transfers/${invited.body.transfer.id}/resend`)
+      .set(asS)
+      .expect(200);
+    const code = codeOf(mails[0]);
+    expect(code).not.toBe(firstCode);
+    const replaced = await http
+      .post('/transfers/accept')
+      .set(asB)
+      .send({ code: firstCode })
+      .expect(404);
+    expect(replaced.body.code).toBe('invalid_code');
+    await http
+      .post(`/transfers/${invited.body.transfer.id}/resend`)
+      .set(asO)
+      .expect(404);
+
+    // recipient checks before anything moves
+    await http.post('/transfers/accept').send({ code }).expect(401);
+    const wrong = await http
+      .post('/transfers/preview')
+      .set(asO)
+      .send({ code })
+      .expect(403);
+    expect(wrong.body).toMatchObject({
+      code: 'wrong_account',
+      invited: 't-***@example.com',
+    });
+    await http.post('/transfers/accept').set(asO).send({ code }).expect(403);
+    await http
+      .post('/transfers/accept')
+      .set(asB)
+      .send({ code: 'short' })
+      .expect(400);
+    const preview = await http
+      .post('/transfers/preview')
+      .set(asB)
+      .send({ code })
+      .expect(200);
+    expect(preview.body).toMatchObject({
+      state: 'ready',
+      destination_workspace: 'Buyer Co',
+    });
+    expect(preview.body.transfer).toMatchObject({
+      site_url: 'https://www.transfer-me.com/',
+      sender_name: 'Seller',
+    });
+    // still the seller's
+    await http.get(`/properties/${prop.id}`).set(asS).expect(200);
+    await http.get(`/properties/${prop.id}`).set(asB).expect(404);
+
+    // concurrent accepts: exactly one move, both answers agree
+    const [a1, a2] = await Promise.all([
+      http.post('/transfers/accept').set(asB).send({ code }),
+      http.post('/transfers/accept').set(asB).send({ code }),
+    ]);
+    expect([a1.status, a2.status]).toEqual([200, 200]);
+    expect(a1.body).toEqual(a2.body);
+    expect(a1.body).toMatchObject({
+      status: 'completed',
+      property_id: prop.id,
+    });
+    expect(
+      (
+        await ds.query(
+          'SELECT COUNT(*) AS n FROM properties WHERE site_url = ?',
+          ['https://www.transfer-me.com/'],
+        )
+      )[0].n,
+    ).toBe('1');
+    expect(
+      (
+        await ds.query(
+          `SELECT COUNT(*) AS n FROM property_transfer_events WHERE type = 'completed'`,
+        )
+      )[0].n,
+    ).toBe('1');
+
+    // buyer has it with its history; seller workspace does not, through any route
+    await http.get(`/properties/${prop.id}`).set(asB).expect(200);
+    await http.get(`/properties/${prop.id}`).set(asS).expect(404);
+    await http.get(`/properties/${prop.id}`).set(asSm).expect(404);
+    await http.post(`/properties/${prop.id}/sync`).set(asS).expect(404);
+    await http.delete(`/properties/${prop.id}`).set(asS).expect(404);
+    await http
+      .get(`/reports/property/${prop.id}/export.csv?section=queries`)
+      .set(asS)
+      .expect(404);
+    expect(
+      (await http.get('/properties').set(asS).expect(200)).body.items.map(
+        (p: { id: number }) => p.id,
+      ),
+    ).toEqual([other.id]);
+    expect(
+      (await http.get('/properties').set(asB).expect(200)).body.items.map(
+        (p: { id: number }) => p.id,
+      ),
+    ).toEqual([prop.id]);
+    expect(
+      (
+        await ds.query(
+          'SELECT COUNT(*) AS n FROM daily_metrics WHERE property_id = ?',
+          [prop.id],
+        )
+      )[0].n,
+    ).toBe('2');
+    const [moved] = await ds.query(
+      'SELECT workspace_id, transfer_unlocked_at FROM properties WHERE id = ?',
+      [prop.id],
+    );
+    expect(moved).toEqual({ workspace_id: wsB.id, transfer_unlocked_at: null });
+    // report moved, its seller schedule, the seller's saved view and alert watch did not
+    expect(
+      (await http.get('/reports').set(asB).expect(200)).body.items.map(
+        (r: { id: number }) => r.id,
+      ),
+    ).toContain(report.id);
+    expect(
+      JSON.stringify(
+        (await http.get('/reports').set(asS).expect(200)).body.items,
+      ),
+    ).not.toContain('S report');
+    expect(
+      (
+        await ds.query(
+          'SELECT COUNT(*) AS n FROM report_schedules WHERE report_id = ?',
+          [report.id],
+        )
+      )[0].n,
+    ).toBe('0');
+    expect(
+      (
+        await ds.query(
+          'SELECT COUNT(*) AS n FROM saved_views WHERE property_id = ?',
+          [prop.id],
+        )
+      )[0].n,
+    ).toBe('0');
+    const [rule] = await ds.query(
+      `SELECT config FROM alert_rules WHERE name = 'S alert'`,
+    );
+    expect(JSON.parse(rule.config).property_ids).toEqual([other.id]);
+    // the seller's other property is untouched
+    await http.get(`/properties/${other.id}`).set(asS).expect(200);
+
+    // code is spent; status visible to both sides with an audit trail
+    const reuse = await http
+      .post('/transfers/accept')
+      .set(asO)
+      .send({ code })
+      .expect(403);
+    expect(reuse.body.code).toBe('wrong_account');
+    expect(
+      (
+        await http
+          .post('/transfers/preview')
+          .set(asB)
+          .send({ code })
+          .expect(200)
+      ).body.state,
+    ).toBe('completed');
+    const outDone = (
+      await http.get('/transfers?direction=outgoing').set(asS).expect(200)
+    ).body.items[0];
+    expect(outDone).toMatchObject({
+      status: 'completed',
+      destination_workspace: 'Buyer Co',
+    });
+    const incDone = (
+      await http.get('/transfers?direction=incoming').set(asB).expect(200)
+    ).body.items[0];
+    expect(incDone.status).toBe('completed');
+    const trail = (
+      await http.get(`/transfers/${outDone.id}/events`).set(asS).expect(200)
+    ).body.items.map((e: { type: string }) => e.type);
+    expect(trail).toEqual(
+      expect.arrayContaining([
+        'invited',
+        'resent',
+        'completed',
+        'accept_rejected',
+      ]),
+    );
+    await http.get(`/transfers/${outDone.id}/events`).set(asB).expect(200);
+    await http.get(`/transfers/${outDone.id}/events`).set(asO).expect(404);
+    await http.post(`/transfers/${outDone.id}/cancel`).set(asS).expect(404);
+
+    // cancel and expiry leave ownership unchanged
+    await http
+      .post(`/properties/${other.id}/transfer/unlock`)
+      .set(asS)
+      .expect(200);
+    mails.length = 0;
+    const t2 = (
+      await http
+        .post(`/properties/${other.id}/transfer/invite`)
+        .set(asS)
+        .send({
+          email: 't-buyer@example.com',
+          email_confirm: 't-buyer@example.com',
+        })
+        .expect(201)
+    ).body.transfer;
+    const code2 = codeOf(mails[0]);
+    await http.post(`/transfers/${t2.id}/cancel`).set(asS).expect(200);
+    const cancelled = await http
+      .post('/transfers/accept')
+      .set(asB)
+      .send({ code: code2 })
+      .expect(410);
+    expect(cancelled.body.code).toBe('cancelled');
+    mails.length = 0;
+    const t3 = (
+      await http
+        .post(`/properties/${other.id}/transfer/invite`)
+        .set(asS)
+        .send({
+          email: 't-buyer@example.com',
+          email_confirm: 't-buyer@example.com',
+        })
+        .expect(201)
+    ).body.transfer;
+    const code3 = codeOf(mails[0]);
+    await ds.query(
+      'UPDATE property_transfers SET expires_at = NOW() - INTERVAL 1 MINUTE WHERE id = ?',
+      [t3.id],
+    );
+    const expired = await http
+      .post('/transfers/accept')
+      .set(asB)
+      .send({ code: code3 })
+      .expect(410);
+    expect(expired.body.code).toBe('expired');
+    // relock cancels a pending one too
+    mails.length = 0;
+    await http
+      .post(`/properties/${other.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 't-buyer@example.com',
+        email_confirm: 't-buyer@example.com',
+      })
+      .expect(201);
+    const code4 = codeOf(mails[0]);
+    const relocked = await http
+      .post(`/properties/${other.id}/transfer/lock`)
+      .set(asS)
+      .expect(200);
+    expect(relocked.body).toMatchObject({ unlocked_at: null, transfer: null });
+    await http
+      .post('/transfers/accept')
+      .set(asB)
+      .send({ code: code4 })
+      .expect(410);
+    await http.get(`/properties/${other.id}`).set(asS).expect(200);
+    await http.get(`/properties/${other.id}`).set(asB).expect(404);
+
+    // destination already has the site → refused, nothing moves
+    // the accept route allows 10 attempts / minute / IP: this test already used them
+    const limiter = app.get<{
+      storage: Map<string, unknown>;
+      hitExpirations?: Map<string, unknown>;
+    }>(getStorageToken());
+    limiter.storage.clear();
+    limiter.hitExpirations?.clear();
+    await http
+      .post(`/properties/${other.id}/transfer/unlock`)
+      .set(asS)
+      .expect(200);
+    await http
+      .post('/properties')
+      .set(asB)
+      .send({ siteUrl: 'www.keep-me.com' })
+      .expect(201);
+    mails.length = 0;
+    await http
+      .post(`/properties/${other.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 't-buyer@example.com',
+        email_confirm: 't-buyer@example.com',
+      })
+      .expect(201);
+    const code5 = codeOf(mails[0]);
+    expect(
+      (
+        await http
+          .post('/transfers/preview')
+          .set(asB)
+          .send({ code: code5 })
+          .expect(200)
+      ).body.state,
+    ).toBe('duplicate_site');
+    const dup = await http
+      .post('/transfers/accept')
+      .set(asB)
+      .send({ code: code5 })
+      .expect(409);
+    expect(dup.body.code).toBe('duplicate_site');
+    await http.get(`/properties/${other.id}`).set(asS).expect(200);
+    await http
+      .post(`/properties/${other.id}/transfer/lock`)
+      .set(asS)
+      .expect(200);
+  });
+
+  it('transfer: a delivery failure is visible and recoverable by resend', async () => {
+    const workspaces = app.get(WorkspacesService);
+    const users = app.get(UsersService);
+    const ws = await workspaces.create('t-fail', 'Fail Co');
+    await users.create({
+      email: 't-fail@example.com',
+      password: 'Fail-pass-1234',
+      name: 'Fail',
+      role: 'admin',
+      workspaceId: ws.id,
+    });
+    const asF = {
+      Authorization: `Bearer ${(await http.post('/auth/login').send({ email: 't-fail@example.com', password: 'Fail-pass-1234' }).expect(200)).body.token}`,
+    };
+    const p = (
+      await http
+        .post('/properties')
+        .set(asF)
+        .send({ siteUrl: 'www.fail-mail.com' })
+        .expect(201)
+    ).body.property;
+    await http.post(`/properties/${p.id}/transfer/unlock`).set(asF).expect(200);
+    const send = fakeMailer.send;
+    fakeMailer.send = async () => {
+      throw new Error('SMTP down');
+    };
+    try {
+      const res = await http
+        .post(`/properties/${p.id}/transfer/invite`)
+        .set(asF)
+        .send({
+          email: 'someone@example.com',
+          email_confirm: 'someone@example.com',
+        })
+        .expect(201);
+      expect(res.body.transfer).toMatchObject({
+        status: 'pending',
+        delivery_status: 'failed',
+        delivery_error: 'SMTP down',
+      });
+    } finally {
+      fakeMailer.send = send;
+    }
+    const state = (
+      await http.get(`/properties/${p.id}/transfer`).set(asF).expect(200)
+    ).body;
+    const again = await http
+      .post(`/transfers/${state.transfer.id}/resend`)
+      .set(asF)
+      .expect(200);
+    expect(again.body.transfer.delivery_status).toBe('skipped');
+    // hourly cap: first send + 2 resends
+    await http
+      .post(`/transfers/${state.transfer.id}/resend`)
+      .set(asF)
+      .expect(200);
+    await http
+      .post(`/transfers/${state.transfer.id}/resend`)
+      .set(asF)
+      .expect(429);
+  });
+
+  it('transfer: a new recipient signs up, is approved by the invitation and accepts', async () => {
+    const waitMail = async (pred: (m: (typeof mails)[number]) => boolean) => {
+      for (let i = 0; i < 50; i++) {
+        const m = mails.find(pred);
+        if (m) return m;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      throw new Error('mail not sent');
+    };
+    const workspaces = app.get(WorkspacesService);
+    const users = app.get(UsersService);
+    const ws = await workspaces.create('t-seller2', 'Seller Two');
+    await users.create({
+      email: 't-seller2@example.com',
+      password: 'Seller2-pass-123',
+      name: 'Seller Two',
+      role: 'admin',
+      workspaceId: ws.id,
+    });
+    const asS = {
+      Authorization: `Bearer ${(await http.post('/auth/login').send({ email: 't-seller2@example.com', password: 'Seller2-pass-123' }).expect(200)).body.token}`,
+    };
+    const p = (
+      await http
+        .post('/properties')
+        .set(asS)
+        .send({ siteUrl: 'www.new-owner.com' })
+        .expect(201)
+    ).body.property;
+    await http.post(`/properties/${p.id}/transfer/unlock`).set(asS).expect(200);
+    mails.length = 0;
+    await http
+      .post(`/properties/${p.id}/transfer/invite`)
+      .set(asS)
+      .send({
+        email: 'fresh-buyer@example.com',
+        email_confirm: 'fresh-buyer@example.com',
+      })
+      .expect(201);
+    const code = /transfers\/accept\?code=([\w-]{43})/.exec(mails[0].text)![1];
+
+    const next = `/transfers/accept?code=${code}`;
+    await http
+      .post('/auth/register')
+      .send({
+        name: 'Fresh Buyer',
+        email: 'fresh-buyer@example.com',
+        password: 'Fresh-pass-1234',
+        next,
+      })
+      .expect(202);
+    const confirm = await waitMail(
+      (m) =>
+        m.to.includes('fresh-buyer@example.com') &&
+        m.subject.includes('Confirm'),
+    );
+    // the invitation context survives in the confirmation link
+    expect(confirm.text).toContain(`&next=${encodeURIComponent(next)}`);
+    expect(confirm.text).toMatch(/property transfer is waiting/);
+    const verifyToken = /verify-email\?token=([\w-]+)/.exec(confirm.text)![1];
+    // signup alone does not transfer anything
+    expect(
+      (
+        await app
+          .get(DataSource)
+          .query('SELECT workspace_id FROM properties WHERE id = ?', [p.id])
+      )[0].workspace_id,
+    ).toBe(ws.id);
+    await http
+      .post('/auth/verify-email')
+      .send({ token: verifyToken, password: 'Fresh-pass-1234' })
+      .expect(200, { status: 'approved' });
+    await waitMail((m) => m.subject.includes('property transfer'));
+    const asN = {
+      Authorization: `Bearer ${(await http.post('/auth/login').send({ email: 'fresh-buyer@example.com', password: 'Fresh-pass-1234' }).expect(200)).body.token}`,
+    };
+    expect(
+      (
+        await http
+          .post('/transfers/preview')
+          .set(asN)
+          .send({ code })
+          .expect(200)
+      ).body.state,
+    ).toBe('ready');
+    await http.post('/transfers/accept').set(asN).send({ code }).expect(200);
+    await http.get(`/properties/${p.id}`).set(asN).expect(200);
+    await http.get(`/properties/${p.id}`).set(asS).expect(404);
+
+    // a signup with a foreign `next` and no invitation keeps the normal approval path
+    mails.length = 0;
+    await http
+      .post('/auth/register')
+      .send({
+        name: 'Plain',
+        email: 'plain@example.com',
+        password: 'Plain-pass-1234',
+        next: 'https://evil.test/',
+      })
+      .expect(202);
+    const plain = await waitMail((m) => m.to.includes('plain@example.com'));
+    expect(plain.text).not.toContain('next=');
+    const plainToken = /verify-email\?token=([\w-]+)/.exec(plain.text)![1];
+    await http
+      .post('/auth/verify-email')
+      .send({ token: plainToken, password: 'Plain-pass-1234' })
+      .expect(200, { status: 'pending' });
   });
 });
