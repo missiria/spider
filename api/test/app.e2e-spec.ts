@@ -2438,13 +2438,16 @@ describe('Spider API (e2e)', () => {
       .send({ email: 'new@example.com', password: body.password })
       .expect(403);
     expect(pending.body.message).toMatch(/awaiting approval/);
-    // forgot-password sends nothing for a pending account, and says why (AKHI-0277)
+    // forgot-password sends nothing for a pending account and answers like an unknown
+    // address (AKHI-0277)
     const before = mails.length;
     const notActive = await http
       .post('/auth/forgot-password')
       .send({ email: 'new@example.com' })
-      .expect(403);
-    expect(notActive.body.message).toMatch(/not active/);
+      .expect(404);
+    expect(notActive.body.message).toBe(
+      'No active account is linked to this email address.',
+    );
     await new Promise((r) => setTimeout(r, 100));
     expect(mails.length).toBe(before);
 
@@ -2534,7 +2537,7 @@ describe('Spider API (e2e)', () => {
       .send({ email: 'ghost@example.com' })
       .expect(404);
     expect(ghost.body.message).toBe(
-      'No account is linked to this email address.',
+      'No active account is linked to this email address.',
     );
 
     // bound to the address: an email change in between kills the link

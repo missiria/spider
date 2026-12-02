@@ -40,7 +40,7 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
  *
  * Register answers the same way whether or not the email exists, and does the same bcrypt
  * work, so it cannot be used to enumerate accounts. Forgot-password tells the visitor when
- * no account matches (owner decision, AKHI-0277); its per-IP throttle is what limits probing.
+ * no active account matches (owner decision, AKHI-0277); its per-IP throttle is what limits probing.
  * Mails are sent in the background so SMTP latency does not show in response times either.
  */
 @Injectable()
@@ -230,16 +230,11 @@ export class SignupService {
     const email = rawEmail.trim().toLowerCase();
     const user = await this.users.findOne({ where: { email } });
     // Owner decision (AKHI-0277): say so when no reset mail will be sent, instead of a
-    // "check your inbox" that never comes true. A rejected signup answers like an unknown
-    // address, as it does at login.
-    if (!user || user.approval_status === 'rejected') {
+    // "check your inbox" that never comes true. One answer for unknown, unverified, pending,
+    // rejected and deactivated addresses, so the reply does not reveal which of those it is.
+    if (!user || !user.is_active || user.approval_status !== 'approved') {
       throw new NotFoundException(
-        'No account is linked to this email address.',
-      );
-    }
-    if (!user.is_active || user.approval_status !== 'approved') {
-      throw new ForbiddenException(
-        'This account is not active, so its password cannot be reset.',
+        'No active account is linked to this email address.',
       );
     }
     const token = await this.issueToken(user, 'reset', RESET_TTL_MS);

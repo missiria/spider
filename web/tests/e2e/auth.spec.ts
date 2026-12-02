@@ -101,9 +101,9 @@ test.describe("auth pages", () => {
     await page.getByLabel("Email").fill("nobody@example.com");
     await page.getByRole("button", { name: "Send reset link" }).click();
     await expect(
-      page
-        .getByRole("alert")
-        .filter({ hasText: "No account is linked to this email address." }),
+      page.getByRole("alert").filter({
+        hasText: "No active account is linked to this email address.",
+      }),
     ).toBeVisible();
     await expect(
       page.getByRole("heading", { name: "Check your inbox" }),
