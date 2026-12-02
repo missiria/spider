@@ -70,6 +70,10 @@ export class Property {
   @Column({ type: 'text', nullable: true })
   coverage: string | null;
 
+  /** MISS-0204: set while the owner allows an ownership transfer; null = locked (normal) */
+  @Column({ type: 'datetime', nullable: true })
+  transfer_unlocked_at: Date | null;
+
   @CreateDateColumn({ type: 'timestamp' })
   created_at: Date;
 

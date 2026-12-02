@@ -9,6 +9,9 @@ const PUBLIC_PATHS = [
   "/verify-email",
   "/forgot-password",
   "/reset-password",
+  // MISS-0204: the accept page explains itself to a signed-out visitor (the code is in its query,
+  // which the ?next= redirect below would drop)
+  "/transfers/accept",
 ];
 
 export function middleware(req: NextRequest) {
@@ -24,7 +27,7 @@ export function middleware(req: NextRequest) {
     return NextResponse.redirect(url);
   }
   // emailed links stay reachable while signed in (the reset signs every session out anyway)
-  if (token && isPublic && !/^\/(reset-password|verify-email)/.test(pathname)) {
+  if (token && isPublic && !/^\/(reset-password|verify-email|transfers\/accept)/.test(pathname)) {
     return NextResponse.redirect(new URL("/", req.url));
   }
   return NextResponse.next();

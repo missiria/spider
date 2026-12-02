@@ -7,6 +7,7 @@ import { Suspense, useState } from "react";
 import { DoneState, FormNotice, SubmitButton } from "@/components/auth/fields";
 import { PasswordField } from "@/components/auth/PasswordField";
 import { verifyEmail } from "@/lib/api";
+import { isTransferNext } from "@/lib/transfers";
 
 const secondaryLink =
   "inline-flex w-full justify-center rounded-lg border border-border bg-surface px-4 py-2.5 text-[15px] font-medium hover:bg-surface-muted";
@@ -16,7 +17,12 @@ const secondaryLink =
  * the inbox and the password, so nobody can get someone else's address approved.
  */
 function Verify() {
-  const token = useSearchParams().get("token") ?? "";
+  const params = useSearchParams();
+  const token = params.get("token") ?? "";
+  // MISS-0204: set when the signup came from a property-transfer invitation
+  const rawNext = params.get("next");
+  const transferNext = isTransferNext(rawNext) ? rawNext : null;
+  const [approved, setApproved] = useState(false);
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -35,6 +41,28 @@ function Verify() {
         }
       >
         Open the link from your confirmation email exactly as it was sent.
+      </DoneState>
+    );
+  }
+
+  if (done && approved) {
+    const login = `/login${transferNext ? `?next=${encodeURIComponent(transferNext)}` : ""}`;
+    return (
+      <DoneState
+        icon={<MailCheck className="h-5 w-5" />}
+        title="Your account is ready"
+        action={
+          <Link
+            href={login}
+            className="inline-flex w-full justify-center rounded-lg bg-primary px-4 py-2.5 text-[15px] font-medium text-white hover:bg-primary-hover"
+          >
+            {transferNext ? "Sign in to review the transfer" : "Sign in"}
+          </Link>
+        }
+      >
+        A property transfer is waiting for this address, so your account was
+        approved right away. Sign in to review and accept it; nothing has been
+        transferred yet.
       </DoneState>
     );
   }
@@ -61,7 +89,8 @@ function Verify() {
     setBusy(true);
     setError(null);
     try {
-      await verifyEmail(token, password);
+      const res = await verifyEmail(token, password);
+      setApproved(res?.status === "approved");
       setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

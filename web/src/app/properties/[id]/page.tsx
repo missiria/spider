@@ -1,5 +1,6 @@
 "use client";
 
+import { PropertyTransferButton } from "@/components/TransferDialog";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -746,7 +747,7 @@ export default function PropertyPage() {
           </div>
           <p className="mt-1 font-mono text-xs text-muted">{p.site_url}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             href={`/properties/${p.id}/indexing`}
             className="inline-flex items-center justify-center rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium transition-colors hover:bg-surface-muted"
@@ -771,6 +772,7 @@ export default function PropertyPage() {
           >
             Full resync
           </Button>
+          <PropertyTransferButton propertyId={p.id} propertyName={p.display_name} siteUrl={p.site_url} />
         </div>
       </div>
 

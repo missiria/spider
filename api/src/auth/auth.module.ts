@@ -8,6 +8,7 @@ import { User } from '../users/entities/user.entity';
 import { WorkspaceMember } from '../workspaces/entities/workspace-member.entity';
 import { Workspace } from '../workspaces/entities/workspace.entity';
 import { PasswordReset } from './entities/password-reset.entity';
+import { PropertyTransfer } from '../transfers/entities/property-transfer.entity';
 import { SignupService } from './signup.service';
 import { SignupsController } from './signups.controller';
 import { UsersModule } from '../users/users.module';
@@ -22,7 +23,13 @@ import { JwtStrategy } from './jwt.strategy';
     PassportModule,
     UsersModule,
     IntegrationsModule,
-    TypeOrmModule.forFeature([User, PasswordReset, Workspace, WorkspaceMember]),
+    TypeOrmModule.forFeature([
+      User,
+      PasswordReset,
+      Workspace,
+      WorkspaceMember,
+      PropertyTransfer,
+    ]),
     WorkspacesModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],

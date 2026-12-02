@@ -15,8 +15,13 @@ import {
   PasswordField,
 } from "@/components/auth/PasswordField";
 import { registerAccount } from "@/lib/api";
+import { isTransferNext } from "@/lib/transfers";
+import { useSearchParams } from "next/navigation";
 
 function RegisterForm() {
+  // MISS-0204: a transfer invitation brings the user back to its accept page after confirming
+  const rawNext = useSearchParams().get("next");
+  const transferNext = isTransferNext(rawNext) ? rawNext : null;
   const [form, setForm] = useState({
     name: "",
     company: "",
@@ -45,6 +50,7 @@ function RegisterForm() {
         email: form.email.trim(),
         password: form.password,
         ...(form.company.trim() ? { company: form.company.trim() } : {}),
+        ...(transferNext ? { next: transferNext } : {}),
       });
       setDone(true);
     } catch (err) {
@@ -71,9 +77,10 @@ function RegisterForm() {
       >
         We sent a link to{" "}
         <span className="font-medium text-foreground">{form.email}</span>. Open
-        it within 24 hours to confirm the address. An admin then approves your
-        request (usually within one business day), and we email you once you can
-        sign in.
+        it within 24 hours to confirm the address.{" "}
+        {transferNext
+          ? "If this is the address the property transfer was sent to, your account is ready right after you confirm, and the link takes you back to the transfer."
+          : "An admin then approves your request (usually within one business day), and we email you once you can sign in."}
       </DoneState>
     );
   }

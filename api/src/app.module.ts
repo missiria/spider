@@ -24,6 +24,7 @@ import { PropertiesModule } from './properties/properties.module';
 import { PublicModule } from './public/public.module';
 import { SettingsController } from './settings/settings.controller';
 import { SyncModule } from './sync/sync.module';
+import { TransfersModule } from './transfers/transfers.module';
 import { UsersModule } from './users/users.module';
 import { ViewsModule } from './views/views.module';
 import { requestContextMiddleware } from './workspaces/request-context';
@@ -68,6 +69,7 @@ import { WorkspacesModule } from './workspaces/workspaces.module';
     ReportsModule,
     AdminModule,
     PublicModule,
+    TransfersModule,
   ],
   controllers: [AppController, HealthController, SettingsController],
   providers: [

@@ -949,3 +949,62 @@ export interface IndexingReportBlock {
     }[];
   } | null;
 }
+
+// ---- MISS-0204: property ownership transfer --------------------------------
+
+export type TransferStatus = "pending" | "completed" | "cancelled" | "expired";
+export type TransferDelivery = "sent" | "failed" | "skipped";
+
+export interface Transfer {
+  id: number;
+  direction: "outgoing" | "incoming";
+  property_id: number;
+  site_url: string;
+  display_name: string;
+  sender_workspace: string | null;
+  sender_name: string | null;
+  recipient_email: string;
+  destination_workspace: string | null;
+  status: TransferStatus;
+  delivery_status: TransferDelivery;
+  delivery_error: string | null;
+  expires_at: string;
+  created_at: string;
+  completed_at: string | null;
+  cancelled_at: string | null;
+}
+
+export interface PropertyTransferState {
+  property_id: number;
+  /** null = locked (normal); set = the owner allows a transfer */
+  unlocked_at: string | null;
+  transfer: Transfer | null;
+}
+
+export type TransferProblem =
+  | "invalid_code"
+  | "expired"
+  | "cancelled"
+  | "already_completed"
+  | "wrong_account"
+  | "not_admin"
+  | "no_workspace"
+  | "owner_changed"
+  | "locked"
+  | "duplicate_site"
+  | "same_workspace";
+
+export interface TransferPreview {
+  transfer: Transfer;
+  state: "ready" | "completed" | TransferProblem;
+  destination_workspace: string | null;
+  google_note: string;
+}
+
+export interface TransferEvent {
+  id: number;
+  type: string;
+  actor: string | null;
+  reason: string | null;
+  created_at: string;
+}

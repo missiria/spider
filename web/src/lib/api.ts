@@ -38,6 +38,10 @@ import type {
   PropertyListResponse,
   PropertyRow,
   Settings,
+  Transfer,
+  TransferEvent,
+  TransferPreview,
+  PropertyTransferState,
   User,
 } from "./types";
 
@@ -65,16 +69,18 @@ export async function startSession(
 }
 
 /** Public account actions, proxied by /auth/account/* (see that route). */
-async function accountAction(
+async function accountAction<T = void>(
   action: "register" | "verify-email" | "forgot-password" | "reset-password",
   body: Record<string, string>,
-): Promise<void> {
+): Promise<T> {
   const res = await fetch(`/auth/account/${action}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
   });
-  if (res.ok) return;
+  if (res.ok) {
+    return (res.status === 204 ? undefined : await res.json().catch(() => undefined)) as T;
+  }
   const data = (await res.json().catch(() => ({}))) as {
     message?: string | string[];
   };
@@ -93,9 +99,11 @@ export const registerAccount = (body: {
   email: string;
   password: string;
   company?: string;
+  /** MISS-0204: an accept-transfer path the confirmation link brings the user back to */
+  next?: string;
 }) => accountAction("register", body);
 export const verifyEmail = (token: string, password: string) =>
-  accountAction("verify-email", { token, password });
+  accountAction<{ status: "pending" | "approved" } | undefined>("verify-email", { token, password });
 export const requestPasswordReset = (email: string) =>
   accountAction("forgot-password", { email });
 export const resetPassword = (token: string, password: string) =>
@@ -115,6 +123,8 @@ export const AUTH_PAGES = [
   "/verify-email",
   "/forgot-password",
   "/reset-password",
+  // handles its own signed-out state (MISS-0204)
+  "/transfers/accept",
 ];
 
 // Same-origin: next.config rewrites /api/* to the NestJS API.
@@ -133,6 +143,17 @@ api.interceptors.response.use(
     return Promise.reject(error);
   },
 );
+
+/** The machine-readable reason of a refused transfer call (MISS-0204), if any. */
+export function errorCode(err: unknown): string | null {
+  if (!axios.isAxiosError(err)) return null;
+  const code = (err.response?.data as { code?: unknown } | undefined)?.code;
+  return typeof code === "string" ? code : null;
+}
+
+export function errorStatus(err: unknown): number | null {
+  return axios.isAxiosError(err) ? (err.response?.status ?? null) : null;
+}
 
 export function errorMessage(err: unknown): string {
   if (axios.isAxiosError(err)) {
@@ -684,4 +705,43 @@ export const refreshIndexing = (id: number) =>
 export const refreshAllIndexing = () =>
   api
     .post<{ started: boolean; properties: number }>("/indexing/refresh")
+    .then((r) => r.data);
+
+// ---- MISS-0204: property ownership transfer ---------------------------------
+
+export const getPropertyTransfer = (propertyId: number) =>
+  api.get<PropertyTransferState>(`/properties/${propertyId}/transfer`).then((r) => r.data);
+
+export const unlockPropertyTransfer = (propertyId: number) =>
+  api.post<PropertyTransferState>(`/properties/${propertyId}/transfer/unlock`).then((r) => r.data);
+
+export const lockPropertyTransfer = (propertyId: number) =>
+  api.post<PropertyTransferState>(`/properties/${propertyId}/transfer/lock`).then((r) => r.data);
+
+export const inviteTransfer = (propertyId: number, email: string, emailConfirm: string) =>
+  api
+    .post<PropertyTransferState>(`/properties/${propertyId}/transfer/invite`, {
+      email,
+      email_confirm: emailConfirm,
+    })
+    .then((r) => r.data);
+
+export const resendTransfer = (id: number) =>
+  api.post<PropertyTransferState>(`/transfers/${id}/resend`).then((r) => r.data);
+
+export const cancelTransfer = (id: number) =>
+  api.post<PropertyTransferState>(`/transfers/${id}/cancel`).then((r) => r.data);
+
+export const getTransfers = (direction: "outgoing" | "incoming") =>
+  api.get<{ items: Transfer[] }>("/transfers", { params: { direction } }).then((r) => r.data.items);
+
+export const getTransferEvents = (id: number) =>
+  api.get<{ items: TransferEvent[] }>(`/transfers/${id}/events`).then((r) => r.data.items);
+
+export const previewTransfer = (code: string) =>
+  api.post<TransferPreview>("/transfers/preview", { code }).then((r) => r.data);
+
+export const acceptTransfer = (code: string) =>
+  api
+    .post<{ status: "completed"; property_id: number; transfer_id: number }>("/transfers/accept", { code })
     .then((r) => r.data);

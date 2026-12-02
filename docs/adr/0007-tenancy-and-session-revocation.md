@@ -35,5 +35,6 @@ for every user, so a second customer would have seen the first one's data.
 
 - One indexed user lookup + one membership lookup per authenticated request (cheap at beta
   scale; cache with a short TTL if it ever shows up in profiles).
+- Property ownership can move between workspaces: see ADR-0010 (MISS-0204).
 - Customer onboarding is an operator step (create workspace + first admin) until MISS-0089's
   self-service flow and MISS-0090's OAuth exist.
