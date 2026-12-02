@@ -90,7 +90,7 @@ test.describe("auth pages", () => {
     ).toBeVisible();
   });
 
-  test("forgot password answers the same for any email; reset without token explains", async ({
+  test("forgot password says when no account matches; reset without token explains", async ({
     page,
   }) => {
     await page.goto("/login");
@@ -101,8 +101,13 @@ test.describe("auth pages", () => {
     await page.getByLabel("Email").fill("nobody@example.com");
     await page.getByRole("button", { name: "Send reset link" }).click();
     await expect(
-      page.getByRole("heading", { name: "Check your inbox" }),
+      page.getByRole("alert").filter({
+        hasText: "No active account is linked to this email address.",
+      }),
     ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Check your inbox" }),
+    ).toHaveCount(0);
     await page.goto("/verify-email?token=not-a-real-token-but-long-enough", {
       waitUntil: "networkidle",
     });

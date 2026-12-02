@@ -38,9 +38,10 @@ const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
  * the ability to add properties) on its own. An operator — an admin of the default workspace —
  * approves, which creates the user's own workspace with them as its admin.
  *
- * Register and forgot-password answer the same way whether or not the email exists, and do
- * the same bcrypt work, so neither can be used to enumerate accounts. Mails are sent in the
- * background so SMTP latency does not show in response times either.
+ * Register answers the same way whether or not the email exists, and does the same bcrypt
+ * work, so it cannot be used to enumerate accounts. Forgot-password tells the visitor when
+ * no active account matches (owner decision, AKHI-0277); its per-IP throttle is what limits probing.
+ * Mails are sent in the background so SMTP latency does not show in response times either.
  */
 @Injectable()
 export class SignupService {
@@ -228,8 +229,13 @@ export class SignupService {
   async requestPasswordReset(rawEmail: string): Promise<void> {
     const email = rawEmail.trim().toLowerCase();
     const user = await this.users.findOne({ where: { email } });
+    // Owner decision (AKHI-0277): say so when no reset mail will be sent, instead of a
+    // "check your inbox" that never comes true. One answer for unknown, unverified, pending,
+    // rejected and deactivated addresses, so the reply does not reveal which of those it is.
     if (!user || !user.is_active || user.approval_status !== 'approved') {
-      return;
+      throw new NotFoundException(
+        'No active account is linked to this email address.',
+      );
     }
     const token = await this.issueToken(user, 'reset', RESET_TTL_MS);
     if (!token) return;
