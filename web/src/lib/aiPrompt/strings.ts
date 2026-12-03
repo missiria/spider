@@ -195,6 +195,7 @@ export const STRINGS: Record<PromptLang, PromptStrings> = {
     statuses: {
       open: "Open",
       in_progress: "In progress",
+      monitoring: "Monitoring",
       done: "Done",
       dismissed: "Dismissed",
     },
@@ -333,6 +334,7 @@ export const STRINGS: Record<PromptLang, PromptStrings> = {
     statuses: {
       open: "Ouvert",
       in_progress: "En cours",
+      monitoring: "En suivi",
       done: "Terminé",
       dismissed: "Ignoré",
     },

@@ -17,7 +17,9 @@ export type OpportunityEventType =
   | 'assignee'
   | 'due_date'
   | 'note'
-  | 'ai_prompt_copied';
+  | 'ai_prompt_copied'
+  | 'remeasure_scheduled'
+  | 'remeasured';
 
 /** Append-only audit history; completed and dismissed items keep every event. */
 @Entity('opportunity_events')
@@ -48,11 +50,13 @@ export class OpportunityEvent {
       'due_date',
       'note',
       'ai_prompt_copied',
+      'remeasure_scheduled',
+      'remeasured',
     ],
   })
   type: OpportunityEventType;
 
-  /** JSON: { from, to } for field changes, { text } for notes, { score, summary } for evidence, { variant, lang } for ai_prompt_copied */
+  /** JSON: { from, to } for field changes, { text } for notes, { score, summary } for evidence, { variant, lang } for ai_prompt_copied, { from, to } for remeasure_scheduled, { verdict, summary, manual } for remeasured */
   @Column({ type: 'text', nullable: true })
   payload: string | null;
 

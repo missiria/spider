@@ -35,6 +35,8 @@ plus live API calls where a combination is needed.
   "after" days exist yet; GSC lags ~3 days.
 - **Schedule**: daily at 07:30 after the 06:10 incremental sync; `POST /opportunities/scan`
   for an on-demand run (one at a time).
+- **Re-measure** (MISS-0207): status `monitoring` and the scheduled check that follows a fix
+  are described in ADR-0012.
 - URL Inspection data is **not** surfaced (2,000 inspections/day/site quota, not in this
   sprint's budget); the suggested actions point the user to Search Console instead.
 

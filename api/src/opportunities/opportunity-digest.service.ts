@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, In, Repository } from 'typeorm';
+import { Between, In, IsNull, Not, Repository } from 'typeorm';
 import { MailerService } from '../integrations/mailer.service';
 import { User } from '../users/entities/user.entity';
 import { WorkspaceMember } from '../workspaces/entities/workspace-member.entity';
@@ -10,6 +10,7 @@ import {
   DIGEST_STATUSES,
   DigestContent,
   DigestOpportunity,
+  DigestRemeasures,
   digestWeekKey,
   digestWindow,
   renderDigest,
@@ -17,6 +18,7 @@ import {
 } from './digest';
 import { OpportunityDigestDelivery } from './entities/opportunity-digest-delivery.entity';
 import { Opportunity } from './entities/opportunity.entity';
+import { RemeasureVerdict, VERDICT_LABELS } from './remeasure';
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -108,7 +110,7 @@ export class OpportunityDigestService {
     };
     const digest = await this.build(now);
     // an empty week sends nothing and claims nothing
-    if (!digest.count) return { ...result, empty: true };
+    if (!digest.count && !digest.remeasures) return { ...result, empty: true };
     const wsId = this.workspaces.currentId();
     const weekKey = digestWeekKey(now);
     const recipients = await this.recipients(wsId);
@@ -127,7 +129,8 @@ export class OpportunityDigestService {
       week_key: digestWeekKey(now),
       opportunity_count: digest.count,
       listed: digest.listed,
-      would_send: digest.count > 0,
+      would_send: digest.count > 0 || digest.remeasures > 0,
+      remeasure_count: digest.remeasures,
       recipients: recipients.map((u) => u.email),
       subject: digest.subject,
       text: digest.text,
@@ -170,7 +173,73 @@ export class OpportunityDigestService {
       items,
       stillOpen,
       publicUrl: this.publicUrl,
+      remeasures: await this.remeasures(ws.id, window.since, now),
     });
+  }
+
+  /**
+   * MISS-0207: re-measures that ran in the past week and those due in the next 7 days.
+   * A check still waiting for data is not a result, so it is left out.
+   */
+  private async remeasures(
+    workspaceId: number,
+    since: Date,
+    now: Date,
+  ): Promise<DigestRemeasures> {
+    const name = (o: Opportunity) =>
+      o.property?.display_name ?? `Property ${o.property_id}`;
+    const measured = await this.opportunities.find({
+      where: { workspace_id: workspaceId, remeasure_result: Not(IsNull()) },
+      relations: { property: true },
+    });
+    const results = measured
+      .filter((o) => o.workspace_id === workspaceId)
+      .map((o) => ({ o, r: parseResult(o.remeasure_result) }))
+      .filter(
+        ({ r }) =>
+          r !== null &&
+          r.verdict !== 'insufficient_data' &&
+          r.at.getTime() >= since.getTime() &&
+          r.at.getTime() < now.getTime(),
+      )
+      .sort((a, b) => b.r!.at.getTime() - a.r!.at.getTime() || a.o.id - b.o.id)
+      .map(({ o, r }) => ({
+        id: o.id,
+        property_name: name(o),
+        title: o.title,
+        detail: VERDICT_LABELS[r!.verdict] ?? r!.verdict,
+      }));
+    const today = now.toISOString().slice(0, 10);
+    const horizon = new Date(now.getTime() + 7 * 86_400_000)
+      .toISOString()
+      .slice(0, 10);
+    const planned = await this.opportunities.find({
+      where: {
+        workspace_id: workspaceId,
+        status: 'monitoring',
+        remeasure_at: Between(today, horizon),
+      },
+      relations: { property: true },
+    });
+    const upcoming = planned
+      .filter(
+        (o) =>
+          o.workspace_id === workspaceId &&
+          o.status === 'monitoring' &&
+          o.remeasure_at !== null,
+      )
+      .sort(
+        (a, b) =>
+          (a.remeasure_at as string).localeCompare(b.remeasure_at as string) ||
+          a.id - b.id,
+      )
+      .map((o) => ({
+        id: o.id,
+        property_name: name(o),
+        title: o.title,
+        detail: `Due ${o.remeasure_at}`,
+      }));
+    return { results, upcoming };
   }
 
   /** Active, approved admins of the workspace with a usable email who keep the digest on. */
@@ -238,5 +307,19 @@ export class OpportunityDigestService {
     }
     await this.deliveries.save(row);
     return row.status;
+  }
+}
+
+function parseResult(
+  raw: string | null,
+): { verdict: RemeasureVerdict; at: Date } | null {
+  if (!raw) return null;
+  try {
+    const r = JSON.parse(raw) as { verdict?: string; measured_at?: string };
+    const at = new Date(r.measured_at ?? '');
+    if (!r.verdict || Number.isNaN(at.getTime())) return null;
+    return { verdict: r.verdict as RemeasureVerdict, at };
+  } catch {
+    return null;
   }
 }

@@ -18,6 +18,7 @@ import {
   addDays,
   aggregate,
   defaultEndDate,
+  toIsoDate,
   MetricTotals,
   Period,
   periodEndingOn,
@@ -43,6 +44,7 @@ import { mergeRules, RuleConfig } from './rules.config';
 import { IndexingService } from '../indexing/indexing.service';
 import { evaluateIndexing } from './indexing.rules';
 import { DoneNotificationService } from './done-notification.service';
+import { defaultRemeasureAt, readEvidence } from './remeasure';
 import {
   evaluate,
   Finding,
@@ -58,6 +60,8 @@ export interface ListFilter {
   priority?: string;
   assignee_id?: number;
   subject?: string;
+  /** MISS-0207: only items in monitoring whose re-measure day has come */
+  remeasure_due?: boolean;
 }
 
 export interface UpdateInput {
@@ -65,6 +69,8 @@ export interface UpdateInput {
   priority?: OpportunityPriority;
   assignee_id?: number | null;
   due_date?: string | null;
+  /** MISS-0207: day of the scheduled re-measure; only while status = monitoring */
+  remeasure_at?: string;
   note?: string;
 }
 
@@ -587,7 +593,8 @@ export class OpportunitiesService {
         });
         continue;
       }
-      if (current.status === 'dismissed') {
+      // MISS-0207: an item waiting for its re-measure is neither reopened nor re-alerted
+      if (current.status === 'dismissed' || current.status === 'monitoring') {
         current.last_seen_at = now;
         await this.repo.save(current);
         counts.skipped += 1;
@@ -655,7 +662,16 @@ export class OpportunitiesService {
       qb.andWhere('o.subject = :subject', { subject: filter.subject });
     if (filter.assignee_id)
       qb.andWhere('o.assignee_id = :aid', { aid: filter.assignee_id });
-    qb.orderBy("FIELD(o.status,'open','in_progress','done','dismissed')", 'ASC')
+    const today = toIsoDate(new Date());
+    if (filter.remeasure_due)
+      qb.andWhere("o.status = 'monitoring'").andWhere(
+        'o.remeasure_at <= :today',
+        { today },
+      );
+    qb.orderBy(
+      "FIELD(o.status,'open','in_progress','monitoring','done','dismissed')",
+      'ASC',
+    )
       .addOrderBy('o.score', 'DESC')
       .addOrderBy('o.last_seen_at', 'DESC')
       .addOrderBy('o.id', 'DESC'); // stable order across pages
@@ -684,6 +700,12 @@ export class OpportunitiesService {
       .where('o.workspace_id = :ws', { ws: ws.id })
       .groupBy('o.status')
       .getRawMany<{ status: OpportunityStatus; n: string }>();
+    const remeasureDue = await this.repo
+      .createQueryBuilder('o')
+      .where('o.workspace_id = :ws', { ws: ws.id })
+      .andWhere("o.status = 'monitoring'")
+      .andWhere('o.remeasure_at <= :today', { today })
+      .getCount();
     return {
       items: items.map((o) => this.present(o)),
       counts: Object.fromEntries(
@@ -692,6 +714,8 @@ export class OpportunitiesService {
           Number(counts.find((c) => c.status === s)?.n ?? 0),
         ]),
       ),
+      // MISS-0207: monitoring items whose re-measure day has come (the "Due" badge)
+      remeasure_due: remeasureDue,
       scanning: this.scanning,
       total,
       page,
@@ -781,6 +805,7 @@ export class OpportunitiesService {
   async update(id: number, userId: number, input: UpdateInput) {
     const opp = await this.find(id);
     let becameDone = false;
+    const wasMonitoring = opp.status === 'monitoring';
     if (input.status !== undefined && input.status !== opp.status) {
       if (!OPPORTUNITY_STATUSES.includes(input.status))
         throw new BadRequestException('Invalid status');
@@ -793,7 +818,9 @@ export class OpportunitiesService {
       opp.completed_at =
         input.status === 'done'
           ? new Date()
-          : input.status === 'open' || input.status === 'in_progress'
+          : input.status === 'open' ||
+              input.status === 'in_progress' ||
+              input.status === 'monitoring'
             ? null
             : opp.completed_at;
       opp.dismissed_at = input.status === 'dismissed' ? new Date() : null;
@@ -833,6 +860,33 @@ export class OpportunitiesService {
         to: input.due_date,
       });
       opp.due_date = input.due_date;
+    }
+    // MISS-0207: the re-measure day lives and dies with the "monitoring" status
+    if (opp.status === 'monitoring') {
+      if (input.remeasure_at !== undefined && !isIsoDate(input.remeasure_at))
+        throw new BadRequestException('remeasure_at must be YYYY-MM-DD');
+      const next =
+        input.remeasure_at ??
+        opp.remeasure_at ??
+        defaultRemeasureAt(
+          toIsoDate(new Date()),
+          readEvidence(safeParse(opp.evidence)).windowDays,
+        );
+      if (next !== opp.remeasure_at || !wasMonitoring) {
+        await this.log(id, userId, 'remeasure_scheduled', {
+          from: wasMonitoring ? opp.remeasure_at : null,
+          to: next,
+          default: input.remeasure_at === undefined,
+        });
+        opp.remeasure_at = next;
+      }
+    } else {
+      if (input.remeasure_at !== undefined)
+        throw new BadRequestException(
+          'Set the status to "monitoring" to plan a re-measure',
+        );
+      // the stored result stays as history; only the plan is dropped
+      if (wasMonitoring) opp.remeasure_at = null;
     }
     if (input.note && input.note.trim()) {
       await this.log(id, userId, 'note', {
@@ -888,7 +942,13 @@ export class OpportunitiesService {
   }
 
   private present(o: Opportunity) {
-    return { ...o, evidence: safeParse(o.evidence) };
+    return {
+      ...o,
+      evidence: safeParse(o.evidence),
+      remeasure_result: o.remeasure_result
+        ? safeParse(o.remeasure_result)
+        : null,
+    };
   }
 }
 
@@ -898,6 +958,13 @@ function safeParse(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function isIsoDate(v: string): boolean {
+  return (
+    /^\d{4}-\d{2}-\d{2}$/.test(v) &&
+    !Number.isNaN(new Date(`${v}T00:00:00Z`).getTime())
+  );
 }
 
 function daysIn(p: Period): number {

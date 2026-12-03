@@ -4,6 +4,7 @@ import { WorkspacesService } from '../workspaces/workspaces.service';
 import { DIGEST_TIME_ZONE } from './digest';
 import { OpportunitiesService } from './opportunities.service';
 import { OpportunityDigestService } from './opportunity-digest.service';
+import { RemeasureService } from './remeasure.service';
 
 /** Daily scan after the 06:10 incremental sync has had time to finish, one workspace at a time. */
 @Injectable()
@@ -14,6 +15,7 @@ export class OpportunitiesScheduler {
     private readonly opportunities: OpportunitiesService,
     private readonly workspaces: WorkspacesService,
     private readonly digest: OpportunityDigestService,
+    private readonly remeasures: RemeasureService,
   ) {}
 
   @Cron('30 7 * * *')
@@ -26,6 +28,20 @@ export class OpportunitiesScheduler {
           `daily scan (workspace ${ws.slug}): ${(err as Error).message}`,
         );
       }
+    }
+  }
+
+  /**
+   * MISS-0207: re-measure the monitored opportunities whose day has come. After the 06:10
+   * sync and the 07:30 scan (which leaves monitored items alone), before the Monday digest.
+   */
+  @Cron('45 7 * * *', { name: 'opportunity-remeasure' })
+  async dailyRemeasure(): Promise<void> {
+    try {
+      const r = await this.remeasures.runDue();
+      if (r.due) this.logger.log(`re-measure: ${JSON.stringify(r)}`);
+    } catch (err) {
+      this.logger.warn(`re-measure: ${(err as Error).message}`);
     }
   }
 

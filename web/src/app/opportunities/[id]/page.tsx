@@ -8,11 +8,11 @@ import { ExternalLink } from "lucide-react";
 import { AiPromptButton } from "@/components/AiPromptButton";
 import { AppShell } from "@/components/AppShell";
 import { Button, Card, DeltaBadge, ErrorBox, KpiCard, Spinner } from "@/components/ui";
-import { errorMessage, getOpportunity, getProperties, listUsers, updateOpportunity } from "@/lib/api";
+import { errorMessage, getOpportunity, getProperties, listUsers, remeasureOpportunity, updateOpportunity } from "@/lib/api";
 import { formatDateTime, formatInt, formatPct, formatPosition } from "@/lib/format";
 import { VARIANT_LABELS, type PromptVariant } from "@/lib/aiPrompt";
-import { confidenceLabel, PRIORITY_LABELS, priorityTone, RULE_LABELS, STATUS_LABELS, statusTone, subjectLabel } from "@/lib/opportunities";
-import type { MetricTotals, OpportunityDetail, OpportunityEvent, OpportunityPriority, OpportunityStatus, PropertyRow, User } from "@/lib/types";
+import { confidenceLabel, isRemeasureDue, PRIORITY_LABELS, priorityTone, RULE_LABELS, STATUS_LABELS, statusTone, subjectLabel, VERDICT_LABELS, verdictTone } from "@/lib/opportunities";
+import type { MetricTotals, OpportunityDetail, OpportunityEvent, OpportunityPriority, OpportunityStatus, PropertyRow, RemeasureResult, RemeasureVerdict, User } from "@/lib/types";
 
 function describeEvent(e: OpportunityEvent, users: Map<number, string>): string {
   const who = e.user_id ? (users.get(e.user_id) ?? `user #${e.user_id}`) : "Scanner";
@@ -32,6 +32,10 @@ function describeEvent(e: OpportunityEvent, users: Map<number, string>): string 
       return `${who} set the due date to ${p.to ? String(p.to) : "none"}`;
     case "note":
       return `${who}: ${String(p.text)}`;
+    case "remeasure_scheduled":
+      return p.to ? `${who} planned the re-measure for ${String(p.to)}${p.default ? " (default: one full window plus the Search Console lag)" : ""}` : `${who} cancelled the planned re-measure`;
+    case "remeasured":
+      return `${p.manual ? who : "Spider"} re-measured: ${VERDICT_LABELS[p.verdict as RemeasureVerdict]?.toLowerCase() ?? String(p.verdict)}${p.next_remeasure_at ? `, next try on ${String(p.next_remeasure_at)}` : ""}`;
     case "ai_prompt_copied":
       return `${who} copied the AI prompt (${VARIANT_LABELS[p.variant as PromptVariant] ?? "prompt"}, ${String(p.lang ?? "en").toUpperCase()})`;
     default:
@@ -44,6 +48,56 @@ function Totals({ t }: { t: MetricTotals }) {
     <span className="tabular">
       {formatInt(t.clicks)} clicks · {formatInt(t.impressions)} impr. · {formatPct(t.ctr)} · pos {formatPosition(t.position)}
     </span>
+  );
+}
+
+function PartialTotals({ t }: { t: Partial<MetricTotals> | null }) {
+  if (!t) return <span className="text-muted">no data</span>;
+  const parts: string[] = [];
+  if (typeof t.clicks === "number") parts.push(`${formatInt(t.clicks)} clicks`);
+  if (typeof t.impressions === "number") parts.push(`${formatInt(t.impressions)} impr.`);
+  if (typeof t.ctr === "number") parts.push(formatPct(t.ctr));
+  if (typeof t.position === "number" && t.position > 0) parts.push(`pos ${formatPosition(t.position)}`);
+  return <span className="tabular">{parts.join(" · ") || "no data"}</span>;
+}
+
+function targetText(t: NonNullable<RemeasureResult["target"]>): string {
+  const value = t.metric === "ctr" ? formatPct(t.value) : t.metric === "position" ? formatPosition(t.value) : formatInt(t.value);
+  return t.comparator === "gte" ? `${value} ${t.metric === "ctr" ? "CTR" : t.metric} or more` : `position better than ${value}`;
+}
+
+/** MISS-0207: last re-measure. A metric against a threshold, never a diagnosed cause. */
+function RemeasureCard({ r }: { r: RemeasureResult }) {
+  const partial = r.after.days_available < r.after.window_days;
+  return (
+    <Card className="p-5">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-medium">Re-measure</h2>
+        <span className={`rounded-md px-1.5 py-0.5 text-xs font-medium ${verdictTone(r.verdict)}`}>{VERDICT_LABELS[r.verdict]}</span>
+        <span className="text-xs text-muted">{r.manual ? "run by hand" : "scheduled run"} · {formatDateTime(r.measured_at)}</span>
+      </div>
+      <p className="mt-2 text-sm">{r.summary}</p>
+      <div className="mt-3 space-y-2 text-sm">
+        {r.baseline.totals && (
+          <div>
+            <span className="text-muted">Before{r.baseline.period ? ` (${r.baseline.period.start} → ${r.baseline.period.end})` : ""}: </span>
+            <PartialTotals t={r.baseline.totals} />
+          </div>
+        )}
+        {r.flagged.totals && (
+          <div>
+            <span className="text-muted">Flagged{r.flagged.period ? ` (${r.flagged.period.start} → ${r.flagged.period.end})` : ""}: </span>
+            <PartialTotals t={r.flagged.totals} />
+          </div>
+        )}
+        <div>
+          <span className="text-muted">Now ({r.after.period.start} → {r.after.period.end}{partial ? `, ${r.after.days_available} of ${r.after.window_days} days` : ""}): </span>
+          <PartialTotals t={r.after.totals} />
+        </div>
+        {r.target && <div className="text-muted">Line for “recovered”: {targetText(r.target)}{r.target.baseline !== null && r.target.comparator === "gte" && r.target.metric !== "ctr" ? ` (baseline ${formatInt(r.target.baseline)})` : ""}.</div>}
+      </div>
+      <p className="mt-3 text-xs text-muted">This compares one metric with the threshold that raised the finding. It does not prove the cause: season, a Google update or query demand can move the same numbers. Manual actions and security issues are only visible in Search Console.</p>
+    </Card>
   );
 }
 
@@ -251,6 +305,22 @@ export default function OpportunityPage() {
     }
   };
 
+  const remeasureNow = async () => {
+    setBusy(true);
+    try {
+      const r = await remeasureOpportunity(id);
+      setData(r.opportunity);
+      const v = r.opportunity.remeasure_result?.verdict;
+      if (!r.applied) toast.info("This re-measure was already processed.");
+      else if (v === "insufficient_data") toast.info("Not enough data yet: the planned date is kept.");
+      else if (v) toast.success(`Re-measure: ${VERDICT_LABELS[v].toLowerCase()}`);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (error) return <AppShell><ErrorBox message={error} /></AppShell>;
   if (!data) return <AppShell><Spinner /></AppShell>;
 
@@ -276,9 +346,10 @@ export default function OpportunityPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <AiPromptButton opportunity={data} property={property} users={userMap} />
+          {(data.status === "open" || data.status === "in_progress") && <Button variant="secondary" onClick={() => patch({ status: "monitoring" })} disabled={busy} title="The work is shipped: wait for Search Console data, then re-measure">Start monitoring</Button>}
           {data.status !== "done" && <Button onClick={() => patch({ status: "done" })} disabled={busy}>Mark done</Button>}
           {data.status !== "dismissed" && <Button variant="secondary" onClick={() => patch({ status: "dismissed" })} disabled={busy}>Dismiss</Button>}
-          {(data.status === "done" || data.status === "dismissed") && <Button variant="secondary" onClick={() => patch({ status: "open" })} disabled={busy}>Reopen</Button>}
+          {(data.status === "done" || data.status === "dismissed" || data.status === "monitoring") && <Button variant="secondary" onClick={() => patch({ status: "open" })} disabled={busy}>Reopen</Button>}
         </div>
       </div>
 
@@ -294,6 +365,7 @@ export default function OpportunityPage() {
             <h2 className="mb-3 font-medium">Evidence</h2>
             <Evidence o={data} propertyUrl={property?.site_url} />
           </Card>
+          {data.remeasure_result && <RemeasureCard r={data.remeasure_result} />}
           {data.impact && (
             <Card className="p-5">
               <h2 className="font-medium">Before / after completion ({data.impact.window_days} days each side of {data.impact.completed_on})</h2>
@@ -346,6 +418,18 @@ export default function OpportunityPage() {
                 <span className="text-muted">Due date</span>
                 <input type="date" value={data.due_date ?? ""} disabled={busy} onChange={(e) => patch({ due_date: e.target.value || null })} className="mt-1 w-full rounded-md border border-border px-2 py-1.5 outline-none focus:border-primary" />
               </label>
+              {data.status === "monitoring" && (
+                <div className="rounded-md border border-border p-3">
+                  <label className="block">
+                    <span className="text-muted">Re-measure on</span>
+                    <input type="date" value={data.remeasure_at ?? ""} disabled={busy} onChange={(e) => e.target.value && patch({ remeasure_at: e.target.value })} className="mt-1 w-full rounded-md border border-border px-2 py-1.5 outline-none focus:border-primary" />
+                  </label>
+                  <p className="mt-2 text-xs text-muted">
+                    {isRemeasureDue(data.remeasure_at, data.status) ? "Due: the daily job runs it at 07:45." : "Spider compares a fresh window with the baseline on that day, then emails the result."} The scan leaves this item alone meanwhile.
+                  </p>
+                  <Button variant="secondary" onClick={remeasureNow} disabled={busy} className="mt-2">Re-measure now</Button>
+                </div>
+              )}
               <div className="text-xs text-muted">
                 First seen {formatDateTime(data.first_seen_at)} · last seen {formatDateTime(data.last_seen_at)}
                 {data.completed_at && <> · completed {formatDateTime(data.completed_at)}</>}

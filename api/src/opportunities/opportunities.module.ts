@@ -18,6 +18,7 @@ import { OpportunitiesScheduler } from './opportunities.scheduler';
 import { OpportunitiesService } from './opportunities.service';
 import { OpportunityDigestService } from './opportunity-digest.service';
 import { DoneNotificationService } from './done-notification.service';
+import { RemeasureService } from './remeasure.service';
 
 @Module({
   imports: [
@@ -42,6 +43,7 @@ import { DoneNotificationService } from './done-notification.service';
     OpportunitiesScheduler,
     OpportunityDigestService,
     DoneNotificationService,
+    RemeasureService,
   ],
   controllers: [OpportunitiesController],
   exports: [OpportunitiesService, OpportunityDigestService],

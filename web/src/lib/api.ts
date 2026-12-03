@@ -376,11 +376,19 @@ export const updateOpportunity = (
     priority?: Opportunity["priority"];
     assignee_id?: number | null;
     due_date?: string | null;
+    /** MISS-0207: only while the status is (or becomes) monitoring */
+    remeasure_at?: string;
     note?: string;
   },
 ) =>
   api
     .patch<OpportunityDetail>(`/opportunities/${id}`, body)
+    .then((r) => r.data);
+
+/** MISS-0207: run the re-measure of a monitored opportunity now (same computation as the daily job). */
+export const remeasureOpportunity = (id: number) =>
+  api
+    .post<{ applied: boolean; opportunity: OpportunityDetail }>(`/opportunities/${id}/remeasure`)
     .then((r) => r.data);
 
 /** Usage trace for "Copy AI prompt" (MISS-0190): one history line, no response body. */

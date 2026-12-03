@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isOverdue, sanitizeOpportunityFilter, subjectLabel } from "./opportunities";
+import { isOverdue, isRemeasureDue, sanitizeOpportunityFilter, STATUS_LABELS, STATUS_TABS, subjectLabel } from "./opportunities";
 
 describe("opportunities helpers", () => {
   it("labels subjects", () => {
@@ -12,6 +12,24 @@ describe("opportunities helpers", () => {
     expect(isOverdue("2000-01-01", "done")).toBe(false);
     expect(isOverdue(null, "open")).toBe(false);
     expect(isOverdue("2999-01-01", "in_progress")).toBe(false);
+  });
+});
+
+describe("monitoring and re-measure (MISS-0207)", () => {
+  it("has its own status and tab, apart from the active work", () => {
+    expect(STATUS_LABELS.monitoring).toBe("Monitoring");
+    expect(STATUS_TABS.map((t) => t.value)).toEqual(["active", "open", "in_progress", "monitoring", "done", "dismissed", "all"]);
+    expect(sanitizeOpportunityFilter({ status: "monitoring" })).toEqual({ status: "monitoring" });
+  });
+  it("is due from the planned day on, only while monitored", () => {
+    expect(isRemeasureDue("2027-01-02", "monitoring", "2027-01-01")).toBe(false);
+    expect(isRemeasureDue("2027-01-02", "monitoring", "2027-01-02")).toBe(true);
+    expect(isRemeasureDue("2027-01-02", "monitoring", "2027-01-05")).toBe(true);
+    expect(isRemeasureDue("2027-01-02", "open", "2027-01-05")).toBe(false);
+    expect(isRemeasureDue(null, "monitoring", "2027-01-05")).toBe(false);
+  });
+  it("a due date does not make a monitored item overdue twice", () => {
+    expect(isOverdue("2000-01-01", "monitoring")).toBe(true);
   });
 });
 

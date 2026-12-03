@@ -21,10 +21,15 @@ function matches(row: Record<string, unknown>, where: Record<string, unknown>) {
     if (cond instanceof FindOperator) {
       if (cond.type === 'in') return (cond.value as unknown[]).includes(v);
       if (cond.type === 'between') {
-        const [a, b] = cond.value as unknown as [Date, Date];
+        const [a, b] = cond.value as unknown as [Date | string, Date | string];
+        // remeasure_at is a YYYY-MM-DD string, first_seen_at a Date
+        if (typeof a === 'string')
+          return typeof v === 'string' && v >= a && v <= (b as string);
         const t = (v as Date).getTime();
-        return t >= a.getTime() && t <= b.getTime();
+        return t >= a.getTime() && t <= (b as Date).getTime();
       }
+      // Not(IsNull())
+      if (cond.type === 'not') return v !== null && v !== undefined;
       throw new Error(`unsupported operator ${cond.type}`);
     }
     return v === cond;
@@ -323,6 +328,120 @@ describe('OpportunityDigestService', () => {
     expect(p.text).not.toContain('/opportunities/2');
     expect(t.mailer.send).not.toHaveBeenCalled();
     expect(t.deliveries).toHaveLength(0);
+  });
+
+  describe('re-measures section (MISS-0207)', () => {
+    const result = (verdict: string, at: Date) =>
+      JSON.stringify({ verdict, measured_at: at.toISOString() });
+    const old = { first_seen_at: new Date(NOW.getTime() - 60 * DAY) };
+
+    it('adds results of the past week and checks due in the next 7 days', async () => {
+      const t = setup({
+        opportunities: [
+          opp(1),
+          opp(2, {
+            ...old,
+            title: 'Recovered one',
+            status: 'done',
+            remeasure_result: result(
+              'recovered',
+              new Date(NOW.getTime() - DAY),
+            ),
+          }),
+          opp(3, {
+            ...old,
+            title: 'Planned one',
+            status: 'monitoring',
+            remeasure_at: '2026-11-26',
+          }),
+          // outside the windows, still waiting for data, or another tenant: left out
+          opp(4, {
+            ...old,
+            title: 'Old result',
+            status: 'done',
+            remeasure_result: result(
+              'recovered',
+              new Date(NOW.getTime() - 9 * DAY),
+            ),
+          }),
+          opp(5, {
+            ...old,
+            title: 'Far away',
+            status: 'monitoring',
+            remeasure_at: '2026-12-20',
+          }),
+          opp(6, {
+            ...old,
+            title: 'Waiting for data',
+            status: 'monitoring',
+            remeasure_at: '2026-12-30',
+            remeasure_result: result(
+              'insufficient_data',
+              new Date(NOW.getTime() - DAY),
+            ),
+          }),
+          opp(7, {
+            ...old,
+            workspace_id: 2,
+            title: 'Other tenant',
+            status: 'done',
+            remeasure_result: result(
+              'not_recovered',
+              new Date(NOW.getTime() - DAY),
+            ),
+          }),
+        ],
+        members: [{ workspace_id: 1, user: user(1) }],
+      });
+      const p = await requestContext.run({ user: null, workspaceId: 1 }, () =>
+        t.svc.preview(NOW),
+      );
+      expect(p.remeasure_count).toBe(2);
+      expect(p.text).toContain('Re-measures · 1 result this past week');
+      expect(p.text).toContain('Recovered one\nRecovered · example.com');
+      expect(p.text).toContain('Re-measures · 1 due in the next 7 days');
+      expect(p.text).toContain('Planned one\nDue 2026-11-26 · example.com');
+      for (const hidden of [
+        'Old result',
+        'Far away',
+        'Waiting for data',
+        'Other tenant',
+      ])
+        expect(p.text).not.toContain(hidden);
+    });
+
+    it('sends a week that has only re-measures, with its own subject', async () => {
+      const t = setup({
+        opportunities: [
+          opp(2, {
+            ...old,
+            status: 'open',
+            remeasure_result: result(
+              'not_recovered',
+              new Date(NOW.getTime() - DAY),
+            ),
+          }),
+        ],
+        members: [{ workspace_id: 1, user: user(1) }],
+        workspaces: [{ id: 1, slug: 'one', name: 'One' }],
+      });
+      const r = await t.svc.runWeekly(NOW);
+      expect(r).toMatchObject({ empty: 0, sent: 1 });
+      expect(t.sent[0].subject).toBe('Spider weekly: 1 re-measure update');
+      expect(t.sent[0].text).toContain('Not recovered · example.com');
+    });
+
+    it('shows no section when there is nothing to show', async () => {
+      const t = setup({
+        opportunities: [opp(1)],
+        members: [{ workspace_id: 1, user: user(1) }],
+      });
+      const p = await requestContext.run({ user: null, workspaceId: 1 }, () =>
+        t.svc.preview(NOW),
+      );
+      expect(p.remeasure_count).toBe(0);
+      expect(p.text).not.toContain('Re-measures');
+    });
   });
 
   it('refuses to run outside a workspace scope', async () => {

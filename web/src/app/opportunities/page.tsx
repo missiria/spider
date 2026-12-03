@@ -11,7 +11,7 @@ import { TablePagination } from "@/components/TablePagination";
 import { Button, Card, EmptyState, ErrorBox, Spinner } from "@/components/ui";
 import { errorMessage, getProperties, listOpportunities, listUsers, runScan, updateOpportunity, type OpportunityFilter } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/format";
-import { confidenceLabel, DEFAULT_OPPORTUNITY_FILTER, DEFAULT_OPPORTUNITY_PAGING, isOverdue, PRIORITY_LABELS, priorityTone, RULE_LABELS, sanitizeOpportunityFilter, sanitizeOpportunityPaging, STATUS_LABELS, STATUS_TABS, statusTone, SUBJECT_LABELS, subjectLabel } from "@/lib/opportunities";
+import { confidenceLabel, DEFAULT_OPPORTUNITY_FILTER, DEFAULT_OPPORTUNITY_PAGING, isOverdue, PRIORITY_LABELS, priorityTone, RULE_LABELS, sanitizeOpportunityFilter, sanitizeOpportunityPaging, STATUS_LABELS, STATUS_TABS, statusTone, SUBJECT_LABELS, subjectLabel, isRemeasureDue, VERDICT_LABELS } from "@/lib/opportunities";
 import { sameFilter } from "@/lib/persistedFilter";
 import { assignmentSummary, noNewSummary, plural } from "@/lib/scanResults";
 import { usePersistedFilter } from "@/lib/usePersistedFilter";
@@ -161,6 +161,7 @@ export default function OpportunitiesPage() {
             <button key={t.value} type="button" onClick={() => setFilter((f) => ({ ...f, status: t.value }))} aria-pressed={filter.status === t.value} className={`rounded px-3 py-1 text-sm ${filter.status === t.value ? "bg-primary text-white" : "text-muted hover:text-foreground"}`}>
               {t.label}
               {data && t.value !== "all" && t.value !== "active" && <span className="ml-1 text-xs opacity-70">{data.counts[t.value as OpportunityStatus]}</span>}
+              {data && t.value === "monitoring" && data.remeasure_due > 0 && <span className="ml-1 rounded bg-danger-soft px-1 text-xs font-medium text-danger">{data.remeasure_due} due</span>}
               {data && t.value === "active" && <span className="ml-1 text-xs opacity-70">{active}</span>}
             </button>
           ))}
@@ -219,7 +220,7 @@ export default function OpportunitiesPage() {
       {data && data.items.length === 0 && (
         <div className="mt-6">
           <EmptyState title="Nothing here">
-            {active === 0 && data.counts.done + data.counts.dismissed === 0 ? "Run a scan to evaluate the connected properties against the rules." : "No opportunity matches these filters."}
+            {active === 0 && data.counts.done + data.counts.dismissed + data.counts.monitoring === 0 ? "Run a scan to evaluate the connected properties against the rules." : "No opportunity matches these filters."}
           </EmptyState>
         </div>
       )}
@@ -250,6 +251,8 @@ export default function OpportunitiesPage() {
                     <span>First seen {formatDate(o.first_seen_at)}</span>
                     <span>Last seen {formatDateTime(o.last_seen_at)}</span>
                     {o.due_date && <span className={isOverdue(o.due_date, o.status) ? "text-danger" : ""}>Due {o.due_date}{isOverdue(o.due_date, o.status) ? " · overdue" : ""}</span>}
+                    {o.status === "monitoring" && o.remeasure_at && <span className={isRemeasureDue(o.remeasure_at, o.status) ? "text-danger" : ""}>Re-measure {o.remeasure_at}{isRemeasureDue(o.remeasure_at, o.status) ? " · due" : ""}</span>}
+                    {o.status !== "monitoring" && o.remeasure_result && o.remeasure_result.verdict !== "insufficient_data" && <span>Re-measure: {VERDICT_LABELS[o.remeasure_result.verdict].toLowerCase()}</span>}
                     {o.assignee_id && (
                       <span className="inline-flex items-center gap-1.5">
                         <Avatar size="sm" hash={userById.get(o.assignee_id)?.avatar_hash} name={userById.get(o.assignee_id)?.name} email={userById.get(o.assignee_id)?.email} />

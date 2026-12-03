@@ -43,6 +43,8 @@ export type OpportunityRule = (typeof OPPORTUNITY_RULES)[number];
 export const OPPORTUNITY_STATUSES = [
   'open',
   'in_progress',
+  // work shipped or diagnosis done, waiting for Search Console data (MISS-0207)
+  'monitoring',
   'done',
   'dismissed',
 ] as const;
@@ -61,6 +63,7 @@ export type OpportunitySubject = 'property' | 'page' | 'query';
 @Entity('opportunities')
 @Unique('UQ_opportunities_fingerprint', ['workspace_id', 'fingerprint'])
 @Index('IDX_opportunities_list', ['workspace_id', 'status', 'property_id'])
+@Index('IDX_opportunities_remeasure', ['status', 'remeasure_at'])
 export class Opportunity {
   @PrimaryGeneratedColumn()
   id: number;
@@ -120,6 +123,17 @@ export class Opportunity {
 
   @Column({ type: 'date', nullable: true })
   due_date: string | null;
+
+  /**
+   * MISS-0207: day the scheduled re-measure runs (set while status = monitoring). The fresh
+   * window ends 3 days before it, the Search Console lag.
+   */
+  @Column({ type: 'date', nullable: true })
+  remeasure_at: string | null;
+
+  /** MISS-0207: JSON of the last re-measure (windows, totals, target, verdict, measured_at) */
+  @Column({ type: 'text', nullable: true })
+  remeasure_result: string | null;
 
   @Column({ type: 'timestamp', nullable: true })
   completed_at: Date | null;

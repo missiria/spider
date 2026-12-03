@@ -259,7 +259,22 @@ export type OpportunityRule =
   | "submitted_not_indexed"
   | "indexing_persistent"
   | "not_indexed_reason";
-export type OpportunityStatus = "open" | "in_progress" | "done" | "dismissed";
+export type OpportunityStatus = "open" | "in_progress" | "monitoring" | "done" | "dismissed";
+
+/** MISS-0207: stored result of a scheduled (or manual) re-measure. */
+export type RemeasureVerdict = "recovered" | "not_recovered" | "insufficient_data" | "manual";
+export interface RemeasureResult {
+  verdict: RemeasureVerdict;
+  summary: string;
+  rule: OpportunityRule;
+  target: { metric: "clicks" | "impressions" | "ctr" | "position"; comparator: "gte" | "lt"; value: number; baseline: number | null } | null;
+  baseline: { period: Period | null; totals: Partial<MetricTotals> | null };
+  flagged: { period: Period | null; totals: Partial<MetricTotals> | null };
+  after: { period: Period; days_available: number; window_days: number; totals: MetricTotals | null };
+  remeasure_at: string;
+  measured_at: string;
+  manual: boolean;
+}
 export type OpportunityPriority = "low" | "medium" | "high";
 export type OpportunitySubject = "property" | "page" | "query";
 
@@ -279,6 +294,9 @@ export interface Opportunity {
   evidence: Record<string, unknown>;
   assignee_id: number | null;
   due_date: string | null;
+  /** MISS-0207: day of the scheduled re-measure, set while status = monitoring */
+  remeasure_at: string | null;
+  remeasure_result: RemeasureResult | null;
   completed_at: string | null;
   dismissed_at: string | null;
   first_seen_at: string;
@@ -296,7 +314,9 @@ export interface OpportunityEvent {
     | "assignee"
     | "due_date"
     | "note"
-    | "ai_prompt_copied";
+    | "ai_prompt_copied"
+    | "remeasure_scheduled"
+    | "remeasured";
   payload: Record<string, unknown> | null;
   created_at: string;
 }
@@ -363,6 +383,8 @@ export interface ScanAssignmentResult {
 export interface OpportunityList {
   items: Opportunity[];
   counts: Record<OpportunityStatus, number>;
+  /** MISS-0207: monitored items whose re-measure day has come */
+  remeasure_due: number;
   scanning: boolean;
   /** rows matching the filters, across every page (MISS-0197) */
   total: number;

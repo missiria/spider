@@ -39,6 +39,8 @@ const opportunity: OpportunityDetail = {
   },
   assignee_id: null,
   due_date: null,
+  remeasure_at: null,
+  remeasure_result: null,
   completed_at: null,
   dismissed_at: null,
   first_seen_at: "2026-11-10T04:00:00.000Z",

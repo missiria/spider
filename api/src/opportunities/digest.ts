@@ -28,6 +28,22 @@ export interface DigestOpportunity {
   first_seen_at: Date;
 }
 
+/** MISS-0207: one line of the "Re-measures" section */
+export interface DigestRemeasure {
+  id: number;
+  property_name: string;
+  title: string;
+  /** a verdict label for a result, the planned day for an upcoming check */
+  detail: string;
+}
+
+export interface DigestRemeasures {
+  /** re-measures that ran inside the window */
+  results: DigestRemeasure[];
+  /** monitored items whose re-measure falls in the coming 7 days */
+  upcoming: DigestRemeasure[];
+}
+
 export interface DigestWindow {
   since: Date;
   until: Date;
@@ -39,6 +55,8 @@ export interface DigestContent {
   /** new opportunities in the window (before the list cap) */
   count: number;
   listed: number;
+  /** lines of the "Re-measures" section (results + upcoming); 0 = no section */
+  remeasures: number;
 }
 
 /** The 7 days before `now`: consecutive Monday runs tile the timeline without gaps. */
@@ -125,6 +143,7 @@ export function renderDigest(input: {
   items: DigestOpportunity[];
   stillOpen: number;
   publicUrl: string;
+  remeasures?: DigestRemeasures;
 }): DigestContent {
   const base = input.publicUrl.replace(/\/$/, '');
   const n = input.items.length;
@@ -164,6 +183,33 @@ export function renderDigest(input: {
       `Showing the top ${listed} of ${n} new opportunities by score. The Opportunity Inbox lists all of them.`,
     );
   }
+  // MISS-0207: the section exists only when there is something to show
+  const results = (input.remeasures?.results ?? []).slice(0, DIGEST_MAX_ITEMS);
+  const upcoming = (input.remeasures?.upcoming ?? []).slice(
+    0,
+    DIGEST_MAX_ITEMS,
+  );
+  const remeasures = results.length + upcoming.length;
+  const remeasureLines = (list: DigestRemeasure[]) =>
+    list.map((r) =>
+      [
+        oneLine(r.title),
+        `${oneLine(r.detail)} · ${oneLine(r.property_name)}`,
+        `${base}/opportunities/${r.id}`,
+      ].join('\n'),
+    );
+  if (results.length) {
+    paragraphs.push(
+      `Re-measures · ${results.length} ${results.length === 1 ? 'result' : 'results'} this past week`,
+      ...remeasureLines(results),
+    );
+  }
+  if (upcoming.length) {
+    paragraphs.push(
+      `Re-measures · ${upcoming.length} due in the next 7 days`,
+      ...remeasureLines(upcoming),
+    );
+  }
   paragraphs.push(
     [
       `Opportunity Inbox → ${base}/opportunities`,
@@ -172,10 +218,14 @@ export function renderDigest(input: {
     'You receive this weekly email as a workspace admin. Turn it off in Settings → General → Weekly opportunities email.',
   );
   return {
-    subject: `Spider weekly: ${n} new ${n === 1 ? 'opportunity' : 'opportunities'}`,
+    subject:
+      n === 0 && remeasures > 0
+        ? `Spider weekly: ${remeasures} re-measure ${remeasures === 1 ? 'update' : 'updates'}`
+        : `Spider weekly: ${n} new ${n === 1 ? 'opportunity' : 'opportunities'}`,
     text: paragraphs.join('\n\n'),
     count: n,
     listed,
+    remeasures,
   };
 }
 

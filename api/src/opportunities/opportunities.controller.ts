@@ -38,6 +38,7 @@ import {
 } from './entities/opportunity.entity';
 import { OpportunitiesService } from './opportunities.service';
 import { OpportunityDigestService } from './opportunity-digest.service';
+import { RemeasureService } from './remeasure.service';
 
 class UpdateOpportunityDto {
   @IsOptional()
@@ -57,6 +58,11 @@ class UpdateOpportunityDto {
   @ValidateIf((o) => o.due_date !== null)
   @Matches(/^\d{4}-\d{2}-\d{2}$/)
   due_date?: string | null;
+
+  /** MISS-0207: day of the scheduled re-measure (status must be, or become, monitoring) */
+  @IsOptional()
+  @Matches(/^\d{4}-\d{2}-\d{2}$/)
+  remeasure_at?: string;
 
   @IsOptional()
   @IsString()
@@ -101,6 +107,7 @@ export class OpportunitiesController {
   constructor(
     private readonly opportunities: OpportunitiesService,
     private readonly digest: OpportunityDigestService,
+    private readonly remeasures: RemeasureService,
   ) {}
 
   @Get()
@@ -111,6 +118,7 @@ export class OpportunitiesController {
     @Query('priority') priority?: string,
     @Query('subject') subject?: string,
     @Query('assignee_id') assigneeId?: string,
+    @Query('remeasure_due') remeasureDue?: string,
     @Query('page') page?: string,
     @Query('page_size') pageSize?: string,
   ) {
@@ -124,12 +132,16 @@ export class OpportunitiesController {
           };
     return this.opportunities.list(
       {
-        status: status ?? 'active',
+        // "due" spans no other status, so it must not be narrowed to the active default
+        status:
+          status ??
+          (remeasureDue === '1' || remeasureDue === 'true' ? 'all' : 'active'),
         property_id: propertyId ? Number(propertyId) : undefined,
         rule,
         priority,
         subject,
         assignee_id: assigneeId ? Number(assigneeId) : undefined,
+        remeasure_due: remeasureDue === '1' || remeasureDue === 'true',
       },
       paging,
     );
@@ -198,6 +210,23 @@ export class OpportunitiesController {
     @Body() body: UpdateOpportunityDto,
   ) {
     return this.opportunities.update(id, req.user.userId, body);
+  }
+
+  /**
+   * MISS-0207: run the re-measure of one monitored opportunity now. Same computation as the
+   * daily cron; before the planned day it reports the days available and changes nothing else.
+   */
+  @Post(':id/remeasure')
+  @HttpCode(200)
+  async remeasure(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: { user: AuthUser },
+  ) {
+    const outcome = await this.remeasures.runOne(id, req.user.userId);
+    return {
+      applied: outcome.applied,
+      opportunity: await this.opportunities.get(id),
+    };
   }
 
   /** MISS-0190: usage trace when the web app copies the AI prompt of an opportunity. */

@@ -45,6 +45,8 @@ const { WorkspacesService } = require('../src/workspaces/workspaces.service');
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const digestModule = require('../src/opportunities/opportunity-digest.service');
 const { OpportunityDigestService } = digestModule;
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { RemeasureService } = require('../src/opportunities/remeasure.service');
 
 describe('Spider API (e2e)', () => {
   afterEach(() => jest.useRealTimers()); // a test that pins Date never leaks it
@@ -588,6 +590,205 @@ describe('Spider API (e2e)', () => {
       .expect(200);
     expect(rules.body.window_days).toBe(14);
     expect(rules.body.low_ctr.enabled).toBe(false);
+  });
+
+  it('re-measure (MISS-0207): monitoring status, planned day, scan guard, cron verdict exactly once', async () => {
+    const ds = app.get(DataSource);
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const active = await http
+      .get('/opportunities?status=active')
+      .set(auth())
+      .expect(200);
+    const target = active.body.items[0] as {
+      id: number;
+      status: string;
+      property_id: number;
+    };
+    const { id } = target;
+    const eventTypes = async () =>
+      (
+        (await http.get(`/opportunities/${id}`).set(auth()).expect(200)).body
+          .events as { type: string }[]
+      ).map((e) => e.type);
+
+    // a re-measure day needs the monitoring status
+    await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({ remeasure_at: '2031-01-10' })
+      .expect(400);
+    await http.post(`/opportunities/${id}/remeasure`).set(auth()).expect(400);
+
+    // entering monitoring plans the check one window + 3 days ahead and logs it
+    const mon = await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({ status: 'monitoring' })
+      .expect(200);
+    const windowDays = mon.body.evidence.period
+      ? Math.round(
+          (Date.parse(mon.body.evidence.period.end) -
+            Date.parse(mon.body.evidence.period.start)) /
+            86_400_000,
+        ) + 1
+      : 28;
+    expect(mon.body.status).toBe('monitoring');
+    expect(mon.body.remeasure_at).toBe(
+      iso(new Date(Date.now() + (windowDays + 3) * 86_400_000)),
+    );
+    expect(mon.body.completed_at).toBeNull();
+    expect(mon.body.events.at(-1)).toMatchObject({
+      type: 'remeasure_scheduled',
+      payload: { from: null, to: mon.body.remeasure_at, default: true },
+    });
+
+    // tabs: counted apart from the active work, nothing due yet
+    const tab = await http
+      .get('/opportunities?status=monitoring')
+      .set(auth())
+      .expect(200);
+    expect(tab.body.items.map((o: { id: number }) => o.id)).toEqual([id]);
+    expect(tab.body.counts.monitoring).toBe(1);
+    expect(tab.body.remeasure_due).toBe(0);
+    expect(
+      (
+        await http.get('/opportunities?status=active').set(auth()).expect(200)
+      ).body.items.some((o: { id: number }) => o.id === id),
+    ).toBe(false);
+
+    // the scan sees the finding again but neither reopens nor refreshes it
+    const before = await eventTypes();
+    await http.post('/opportunities/scan').set(auth()).expect(200);
+    expect(await eventTypes()).toEqual(before);
+    expect(
+      (await http.get(`/opportunities/${id}`).set(auth()).expect(200)).body
+        .status,
+    ).toBe('monitoring');
+
+    // "Re-measure now" before the day: days available only, the plan is kept, no mail
+    mails.length = 0;
+    const early = await http
+      .post(`/opportunities/${id}/remeasure`)
+      .set(auth())
+      .expect(200);
+    expect(early.body.applied).toBe(true);
+    expect(early.body.opportunity.status).toBe('monitoring');
+    expect(early.body.opportunity.remeasure_at).toBe(mon.body.remeasure_at);
+    expect(early.body.opportunity.remeasure_result).toMatchObject({
+      verdict: 'insufficient_data',
+      manual: true,
+    });
+    expect(mails).toHaveLength(0);
+
+    // move the day; a bad value is refused
+    await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({ remeasure_at: '10/01/2031' })
+      .expect(400);
+    const moved = await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({ remeasure_at: '2031-01-10' })
+      .expect(200);
+    expect(moved.body.remeasure_at).toBe('2031-01-10');
+    expect(moved.body.events.at(-1)).toMatchObject({
+      type: 'remeasure_scheduled',
+      payload: { from: mon.body.remeasure_at, to: '2031-01-10' },
+    });
+
+    const remeasures = app.get(RemeasureService);
+    const dueDay = new Date('2031-01-10T06:45:00Z');
+    // due, but the property has no data up to the window end: postponed 7 days, no mail
+    const waiting = await remeasures.runDue(dueDay);
+    expect(waiting).toMatchObject({ due: 1, postponed: 1, mails_sent: 0 });
+    const postponed = await http
+      .get(`/opportunities/${id}`)
+      .set(auth())
+      .expect(200);
+    expect(postponed.body.status).toBe('monitoring');
+    expect(postponed.body.remeasure_at).toBe('2031-01-17');
+    expect(mails).toHaveLength(0);
+
+    // the data arrives: the window 2030-12-18 → 2031-01-14 is complete on 2031-01-17
+    await ds.query(
+      `INSERT INTO daily_metrics (property_id, date, clicks, impressions, ctr, position) VALUES (?, '2031-01-14', 0, 0, 0, 0)`,
+      [target.property_id],
+    );
+    try {
+      const day = new Date('2031-01-17T06:45:00Z');
+      const due = await http
+        .get('/opportunities?remeasure_due=1')
+        .set(auth())
+        .expect(200);
+      // not due today (the real clock), so the filter is empty and the badge is 0
+      expect(due.body.items).toEqual([]);
+      const ran = await remeasures.runDue(day);
+      expect(ran.due).toBe(1);
+      expect(ran.recovered + ran.not_recovered + ran.manual).toBe(1);
+      const after = await http
+        .get(`/opportunities/${id}`)
+        .set(auth())
+        .expect(200);
+      expect(['open', 'done']).toContain(after.body.status);
+      expect(after.body.remeasure_at).toBeNull();
+      expect(after.body.remeasure_result).toMatchObject({
+        manual: false,
+        remeasure_at: '2031-01-17',
+        after: {
+          period: {
+            start: iso(
+              new Date(
+                Date.parse('2031-01-14') - (windowDays - 1) * 86_400_000,
+              ),
+            ),
+            end: '2031-01-14',
+          },
+          days_available: windowDays,
+        },
+      });
+      expect(['recovered', 'not_recovered', 'manual']).toContain(
+        after.body.remeasure_result.verdict,
+      );
+      expect(
+        after.body.events.slice(-2).map((e: { type: string }) => e.type),
+      ).toEqual(['remeasured', 'status']);
+      // one mail, to the seeded admin (no assignee)
+      expect(mails).toHaveLength(1);
+      expect(mails[0].to).toEqual(['e2e-admin@example.com']);
+      expect(mails[0].subject).toMatch(/^Re-measure: /);
+      expect(mails[0].text).toContain(`/opportunities/${id}`);
+
+      // a rerun of the same day (restart, second instance) does nothing
+      const rerun = await remeasures.runDue(day);
+      expect(rerun.due).toBe(0);
+      expect(mails).toHaveLength(1);
+      expect(
+        (await http.get(`/opportunities/${id}`).set(auth()).expect(200)).body
+          .events,
+      ).toHaveLength(after.body.events.length);
+    } finally {
+      await ds.query(
+        `DELETE FROM daily_metrics WHERE property_id = ? AND date = '2031-01-14'`,
+        [target.property_id],
+      );
+      mails.length = 0;
+    }
+
+    // leaving monitoring by hand drops the plan and keeps the stored result
+    await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({ status: 'monitoring', remeasure_at: '2031-03-01' })
+      .expect(200);
+    const back = await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({ status: target.status })
+      .expect(200);
+    expect(back.body.status).toBe(target.status);
+    expect(back.body.remeasure_at).toBeNull();
+    expect(back.body.remeasure_result).not.toBeNull();
   });
 
   it('reports: template → data/CSV/PDF reproduce the configuration; schedule dedupes per slot', async () => {

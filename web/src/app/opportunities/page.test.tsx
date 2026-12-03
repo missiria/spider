@@ -110,6 +110,8 @@ describe("Opportunities list is paged (MISS-0197)", { timeout: 30_000 }, () => {
     evidence: {},
     assignee_id: null,
     due_date: null,
+    remeasure_at: null,
+    remeasure_result: null,
     completed_at: null,
     dismissed_at: null,
     first_seen_at: "2026-11-01T00:00:00.000Z",
@@ -125,7 +127,7 @@ describe("Opportunities list is paged (MISS-0197)", { timeout: 30_000 }, () => {
       const page = Math.min(paging.page, last);
       const from = (page - 1) * paging.page_size;
       const n = Math.min(paging.page_size, 478 - from);
-      return { items: Array.from({ length: n }, (_, i) => item(from + i + 1)), counts: { open: 421, in_progress: 57, done: 32, dismissed: 0 }, scanning: false, total: 478, page, page_size: paging.page_size };
+      return { items: Array.from({ length: n }, (_, i) => item(from + i + 1)), counts: { open: 421, in_progress: 57, monitoring: 0, done: 32, dismissed: 0 }, remeasure_due: 0, scanning: false, total: 478, page, page_size: paging.page_size };
     });
     getProperties.mockResolvedValue({ items: [{ id: 3, display_name: "iptv-premium-europe.com" }] });
     listUsers.mockResolvedValue({ items: [] });

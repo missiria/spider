@@ -1,4 +1,5 @@
 import { digestSample } from '../../opportunities/digest';
+import { remeasureSample } from '../../opportunities/remeasure';
 import { EmailBrand } from './email-brand.entity';
 import { socialFooterHtml, socialFooterText } from './social-footer';
 
@@ -143,4 +144,6 @@ export const EMAIL_SAMPLES = {
   },
   // MISS-0196: rendered by the digest's own renderer so the preview never drifts
   digest: digestSample(SAMPLE_LINK_ORIGIN),
+  // MISS-0207: same idea for the re-measure result mail
+  remeasure: remeasureSample(SAMPLE_LINK_ORIGIN),
 } as const;

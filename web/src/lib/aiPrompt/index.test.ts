@@ -56,6 +56,8 @@ function opp(over: Partial<OpportunityDetail> = {}): OpportunityDetail {
     },
     assignee_id: 7,
     due_date: "2026-11-30",
+    remeasure_at: null,
+    remeasure_result: null,
     completed_at: null,
     dismissed_at: null,
     first_seen_at: "2026-11-10T04:00:00.000Z",
