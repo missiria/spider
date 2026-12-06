@@ -22,7 +22,7 @@ import {
   Search,
 } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
-import { IndexingAlert } from "@/components/indexing/IndexingAlert";
+import { IndexingButton } from "@/components/indexing/IndexingButton";
 import { CountryMap } from "@/components/CountryMap";
 import { TablePagination } from "@/components/TablePagination";
 import { ExportMenu, type ExportMenuItem } from "@/components/ExportMenu";
@@ -748,12 +748,21 @@ export default function PropertyPage() {
           <p className="mt-1 font-mono text-xs text-muted">{p.site_url}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href={`/properties/${p.id}/indexing`}
-            className="inline-flex items-center justify-center rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium transition-colors hover:bg-surface-muted"
-          >
-            Page indexing
-          </Link>
+          {p.status === "connected" ? (
+            <IndexingButton
+              propertyId={p.id}
+              propertyName={p.display_name}
+              siteUrl={p.site_url}
+              refreshKey={`${p.last_sync_at ?? ""}|${p.syncing ? 1 : 0}`}
+            />
+          ) : (
+            <Link
+              href={`/properties/${p.id}/indexing`}
+              className="inline-flex items-center justify-center rounded-md border border-border bg-surface px-3 py-1.5 text-sm font-medium transition-colors hover:bg-surface-muted"
+            >
+              Page indexing
+            </Link>
+          )}
           <Button variant="secondary" disabled={busy} onClick={check}>
             Check access
           </Button>
@@ -775,8 +784,6 @@ export default function PropertyPage() {
           <PropertyTransferButton propertyId={p.id} propertyName={p.display_name} siteUrl={p.site_url} />
         </div>
       </div>
-
-      {p.status === "connected" && <IndexingAlert propertyId={p.id} />}
 
       {p.status === "pending" && (
         <Card className="mt-4 border-warning/30 bg-warning-soft p-4 text-sm">
