@@ -370,7 +370,11 @@ export default function PropertyIndexingPage() {
                           <td className={`${tdCls} text-muted`}>{formatDate(s.last_downloaded)}</td>
                           <td className={tdCls}>
                             {s.errors > 0 ? <span className="text-danger">{formatInt(s.errors)} errors</span> : s.warnings > 0 ? <span className="text-warning">{formatInt(s.warnings)} warnings</span> : s.is_pending ? <span className="text-muted">Pending</span> : <span className="text-success">OK</span>}
-                            {s.fetch_error && <div className="text-xs text-warning" title={s.fetch_error}>Spider could not read it</div>}
+                            {s.fetch_error && (/\bHTTP (404|410)\b/.test(s.fetch_error) ? (
+                              <div className="text-xs text-warning" title={s.fetch_error}>Missing on the site (404). Remove it in Search Console › Sitemaps, or restore it.</div>
+                            ) : (
+                              <div className="text-xs text-warning" title={s.fetch_error}>Spider could not read it</div>
+                            ))}
                           </td>
                         </tr>
                       ))}

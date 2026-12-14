@@ -11,6 +11,7 @@ import { Opportunity } from '../opportunities/entities/opportunity.entity';
 import { Property } from '../properties/entities/property.entity';
 import { parseRecipients } from '../reports/report.util';
 import { SyncRun } from '../sync/entities/sync-run.entity';
+import { describeRunIssue, syncAlertDedupeKey } from '../indexing/run-outcome';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { AlertEvent } from './entities/alert-event.entity';
 import { AlertConfig, AlertRule } from './entities/alert-rule.entity';
@@ -216,8 +217,17 @@ export class AlertsService {
         })
       : [];
     for (const r of failed) {
+      // older runs stored the cause only in `details`: never send an alert with a blank error
+      const reason =
+        r.error ??
+        describeRunIssue(
+          safeParse<Record<string, unknown> | null>(r.details, null),
+        ) ??
+        (r.status === 'partial'
+          ? 'Some data could not be collected; no cause was recorded.'
+          : 'No error message was recorded.');
       out.push({
-        dedupeKey: `sync_run:${r.id}`,
+        dedupeKey: syncAlertDedupeKey(r, reason),
         kind: 'sync_failed',
         title: `${r.status === 'partial' ? 'Sync incomplete' : 'Sync failed'}: ${name.get(r.property_id) ?? r.property_id} (${r.kind})`,
         propertyId: r.property_id,
@@ -226,7 +236,7 @@ export class AlertsService {
           property_id: r.property_id,
           property: name.get(r.property_id),
           kind: r.kind,
-          error: r.error,
+          error: reason,
           started_at: r.started_at,
           url: `${this.publicUrl}/properties/${r.property_id}`,
         },

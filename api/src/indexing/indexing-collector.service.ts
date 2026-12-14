@@ -13,6 +13,11 @@ import { GscSitemap } from './entities/gsc-sitemap.entity';
 import { TrackedUrl } from './entities/tracked-url.entity';
 import { UrlInspection } from './entities/url-inspection.entity';
 import { md5 } from './reasons';
+import {
+  describeRunIssue,
+  indexingRunStatus,
+  isSitemapGone,
+} from './run-outcome';
 
 /** Google's per-property URL Inspection limit; we never plan above this. */
 export const INSPECTION_HARD_CAP = 1900;
@@ -29,6 +34,8 @@ export interface IndexingRunDetails {
   sitemap_urls: number;
   sitemap_truncated: boolean;
   sitemap_errors: string[];
+  /** submitted in Search Console but 404/410 on the site: reported, does not make the run partial */
+  sitemap_missing: string[];
   gsc_pages: number;
   tracked_urls: number;
   budget: number;
@@ -203,6 +210,7 @@ export class IndexingCollectorService implements OnModuleInit {
       sitemap_urls: 0,
       sitemap_truncated: false,
       sitemap_errors: [],
+      sitemap_missing: [],
       gsc_pages: 0,
       tracked_urls: 0,
       budget: 0,
@@ -249,8 +257,9 @@ export class IndexingCollectorService implements OnModuleInit {
         ),
       );
       if (stop) throw stop;
-      run.status =
-        details.stop_reason || details.sitemap_errors.length ? 'partial' : 'ok';
+      run.status = indexingRunStatus(details);
+      // the reason is stored on the run so alerts and the property list can show it
+      run.error = run.status === 'partial' ? describeRunIssue(details) : null;
     } catch (err) {
       if (err instanceof ApiStop) {
         details.stop_reason = err.reason;
@@ -395,7 +404,11 @@ export class IndexingCollectorService implements OnModuleInit {
       snapshot.urls_truncated = read.truncated;
       snapshot.fetch_error = read.error;
       await this.sitemaps.save(snapshot);
-      if (read.error) {
+      if (read.error && isSitemapGone(read.error)) {
+        // The file no longer exists on the site: its URLs really left the sitemaps, so the
+        // inventory stays complete. Only the stale Search Console entry is reported.
+        details.sitemap_missing.push(`${sm.path}: ${read.error}`);
+      } else if (read.error) {
         complete = false;
         details.sitemap_errors.push(`${sm.path}: ${read.error}`);
       }
@@ -415,8 +428,10 @@ export class IndexingCollectorService implements OnModuleInit {
       }
     }
     details.sitemap_urls = seen.size;
-    // only a complete read of every sitemap may clear the flag on URLs that left the sitemaps
-    if (complete) {
+    // only a complete read of every sitemap may clear the flag on URLs that left the sitemaps.
+    // If sitemaps are missing and nothing else could be read, the site may simply be answering
+    // 404 for a moment: keep the flags.
+    if (complete && !(details.sitemap_missing.length && seen.size === 0)) {
       await this.tracked
         .createQueryBuilder()
         .update()
