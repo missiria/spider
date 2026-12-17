@@ -15,6 +15,7 @@ import { GscModule } from './gsc/gsc.module';
 import { HealthController } from './health/health.controller';
 import { Property } from './properties/entities/property.entity';
 import { SyncRun } from './sync/entities/sync-run.entity';
+import { LinksModule } from './links/links.module';
 import { IndexingModule } from './indexing/indexing.module';
 import { IntegrationsModule } from './integrations/integrations.module';
 import { OpportunitiesModule } from './opportunities/opportunities.module';
@@ -65,6 +66,7 @@ import { WorkspacesModule } from './workspaces/workspaces.module';
     ViewsModule,
     OpportunitiesModule,
     IndexingModule,
+    LinksModule,
     IntegrationsModule,
     ReportsModule,
     AdminModule,

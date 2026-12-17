@@ -93,6 +93,7 @@ function pathOf(url: string): string {
   }
 }
 
+import { LinkMap } from "@/components/links/LinkMap";
 import { filtersFromConfig, splitKeys, toggleKey } from "@/lib/filters";
 
 function googleSiteSearch(host: string, keyword: string): string {
@@ -284,6 +285,7 @@ function TopTable({
   onSelect,
   exportFor,
   visualization,
+  explore,
 }: {
   title: string;
   breakdown: DimensionBreakdown | undefined;
@@ -300,6 +302,7 @@ function TopTable({
   selected?: string[];
   onSelect?: (key: string) => void;
   visualization?: React.ReactNode;
+  explore?: (url: string) => void;
 }) {
   const rows = useMemo(() => toRows(breakdown), [breakdown]);
   const [state, setState] = useState<TopTableState>(DEFAULT_TOP_STATE);
@@ -386,6 +389,14 @@ function TopTable({
         <div>
           <h2 className="font-medium">
             {title}
+            {explore && (
+              <button
+                className="ml-3 rounded-lg bg-primary-soft px-3 py-2 text-sm text-primary"
+                onClick={() => explore("")}
+              >
+                Internal links &amp; funnels
+              </button>
+            )}
             {incomplete && (
               <span
                 className="ml-2 rounded-md bg-warning-soft px-1.5 py-0.5 text-xs font-medium text-warning"
@@ -588,6 +599,14 @@ function TopTable({
                     </td>
                     {wide && (
                       <td className="px-4 py-1.5 text-right">
+                        {explore && (
+                          <button
+                            className="block w-full text-right text-xs text-primary hover:underline"
+                            onClick={() => explore(r.key_text)}
+                          >
+                            Explore links
+                          </button>
+                        )}
                         {kind === "page" && (
                           <a
                             href={r.key_text}
@@ -638,6 +657,9 @@ function TopTable({
 export default function PropertyPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
+  const [linkView, openLinks] = useState<{ id: number; url: string } | null>(
+    null,
+  );
   const [period, setPeriod] = useState<PeriodSelection>(DEFAULT_PERIOD);
   const [filters, setFilters] = useState<KeyFilters>({});
   const [data, setData] = useState<PropertyDetail | null>(null);
@@ -1035,7 +1057,28 @@ export default function PropertyPage() {
             />
           }
         />
+        <div id="internal-links" className="min-w-0 scroll-mt-20">
+          {linkView?.id === id && p.id === id && (
+            <LinkMap
+              key={JSON.stringify([id, linkView.url, data.period, filters])}
+              id={id}
+              site={p.site_url}
+              period={data.period}
+              filters={filters}
+              initial={linkView.url}
+              close={() => openLinks(null)}
+            />
+          )}
+        </div>
         <TopTable
+          explore={(url) => {
+            openLinks({ id, url });
+            requestAnimationFrame(() =>
+              document
+                .getElementById("internal-links")
+                ?.scrollIntoView({ block: "start" }),
+            );
+          }}
           title={`Top pages · ${data.period.start} → ${data.period.end}`}
           breakdown={data.breakdowns.page}
           kind="page"

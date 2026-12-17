@@ -554,6 +554,27 @@ export class OverviewService {
     return Number(r?.n ?? 0);
   }
 
+  async linkMetrics(propertyId: number, period: Period, filters: KeyFilters) {
+    const filter = resolveFilters(filters);
+    if (filter && filter.dimension !== 'page') return null;
+    const rows = await this.dimensionRows(propertyId, 'page', period, filter);
+    const dates = new Map<string, Set<string>>();
+    for (const row of rows) {
+      const days = dates.get(row.key_text) ?? new Set<string>();
+      days.add(row.date);
+      dates.set(row.key_text, days);
+    }
+    return aggregateByKey(rows).map((row) => {
+      const sorted = [...dates.get(row.key)].sort();
+      return {
+        ...row,
+        start: sorted[0],
+        end: sorted[sorted.length - 1],
+        days: sorted.length,
+      };
+    });
+  }
+
   private async breakdown(
     propertyId: number,
     dimension: Dimension,
