@@ -6,6 +6,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import { ExternalLink, RefreshCw, Trash2, Upload } from "lucide-react";
 import { AppShell } from "@/components/AppShell";
+import { PropertySwitcher } from "@/components/PropertySwitcher";
 import { GscReport } from "@/components/indexing/GscReport";
 import { Banner, Crumbs, SourceNote, tdCls, thCls, VerdictChip } from "@/components/indexing/parts";
 import { Button, Card, ErrorBox, KpiCard, Spinner } from "@/components/ui";
@@ -18,6 +19,11 @@ import type { IndexingImportResult, IndexingScopeRef, PropertyIndexing } from "@
 export default function PropertyIndexingPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
+  // fresh state per property (MISS-0219): scope, mode and data never leak across a switch
+  return <PropertyIndexingView key={id} id={id} />;
+}
+
+function PropertyIndexingView({ id }: { id: number }) {
   const [scope, setScope] = useState<IndexingScopeRef | null>(null);
   const [data, setData] = useState<PropertyIndexing | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -133,7 +139,10 @@ export default function PropertyIndexingPage() {
       <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="text-2xl font-semibold tracking-tight">Page indexing</h1>
-          <p className="mt-1 text-sm text-muted">{data?.property.site_url ?? " "}</p>
+          <div className="mt-1">
+            <PropertySwitcher id={id} name={data?.property.display_name} size="sm" />
+          </div>
+          <p className="mt-0.5 break-all font-mono text-xs text-muted">{data?.property.site_url ?? " "}</p>
         </div>
         <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <div className="inline-flex rounded-md border border-border bg-surface p-0.5" role="group" aria-label="Data source">
