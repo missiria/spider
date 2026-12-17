@@ -6,6 +6,10 @@ export type Page = {
   canonical?: string;
   redirect?: string;
   error?: string;
+  imageAudit?: {
+    checked: number;
+    findings: { url: string; kind: "missing" | "empty"; placement: string }[];
+  };
   links: { to: string; anchor: string; placement: string }[];
 };
 export type Funnel = {

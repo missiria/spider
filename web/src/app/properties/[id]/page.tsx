@@ -657,9 +657,11 @@ function TopTable({
 export default function PropertyPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
-  const [linkView, openLinks] = useState<{ id: number; url: string } | null>(
-    null,
-  );
+  const [linkView, openLinks] = useState<{
+    id: number;
+    url: string;
+    audit?: boolean;
+  } | null>(null);
   const [period, setPeriod] = useState<PeriodSelection>(DEFAULT_PERIOD);
   const [filters, setFilters] = useState<KeyFilters>({});
   const [data, setData] = useState<PropertyDetail | null>(null);
@@ -785,6 +787,13 @@ export default function PropertyPage() {
               Page indexing
             </Link>
           )}
+          <Button
+            variant="secondary"
+            disabled={p.status !== "connected" || p.id !== id}
+            onClick={() => openLinks({ id, url: "", audit: true })}
+          >
+            Site audit
+          </Button>
           <Button variant="secondary" disabled={busy} onClick={check}>
             Check access
           </Button>
@@ -811,6 +820,20 @@ export default function PropertyPage() {
         </div>
       </div>
 
+      {linkView?.audit && linkView.id === id && p.id === id && (
+        <div className="mt-4 min-w-0">
+          <LinkMap
+            key={id}
+            id={id}
+            site={p.site_url}
+            period={data.period}
+            filters={filters}
+            initial=""
+            auditMode
+            close={() => openLinks(null)}
+          />
+        </div>
+      )}
       {p.status === "pending" && (
         <Card className="mt-4 border-warning/30 bg-warning-soft p-4 text-sm">
           Not shared yet. In Search Console → Settings → Users and permissions,
@@ -1062,7 +1085,7 @@ export default function PropertyPage() {
           }
         />
         <div id="internal-links" className="min-w-0 scroll-mt-20">
-          {linkView?.id === id && p.id === id && (
+          {linkView?.id === id && !linkView.audit && p.id === id && (
             <LinkMap
               key={JSON.stringify([id, linkView.url, data.period, filters])}
               id={id}
