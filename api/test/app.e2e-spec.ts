@@ -90,6 +90,7 @@ describe('Spider API (e2e)', () => {
     // clean slate every run, keep the schema
     await ds.query('SET FOREIGN_KEY_CHECKS = 0');
     for (const t of [
+      'link_maps',
       'property_transfer_events',
       'property_transfers',
       'indexing_examples',
@@ -210,6 +211,59 @@ describe('Spider API (e2e)', () => {
     const list = await http.get('/properties').set(auth()).expect(200);
     expect(list.body.items).toHaveLength(1);
     expect(list.body.serviceAccountEmail).toContain('@');
+  });
+
+  it('stores funnels independently from dated sessions and rejects foreign data', async () => {
+    const base = `/properties/${propertyId}/links`;
+    const site = 'https://www.puntomira.com/';
+    const funnels = [
+      {
+        name: 'Trial',
+        entries: [site],
+        steps: [],
+        goal: site + 'trial/',
+        event: 'trial_request',
+      },
+    ];
+    const visits = [
+      { date: '2026-09-15', events: [{ url: site, event: 'page_view' }] },
+    ];
+    await http
+      .post(base + '/funnels')
+      .set(auth())
+      .send({ funnels })
+      .expect(201);
+    await http
+      .post(base + '/sessions')
+      .set(auth())
+      .send({ site, visits })
+      .expect(201);
+    await http
+      .post(base + '/sessions')
+      .set(auth())
+      .send({ site: 'https://example.org/', visits })
+      .expect(400);
+    // names identify saved funnels: duplicates (after trimming) are refused
+    await http
+      .post(base + '/funnels')
+      .set(auth())
+      .send({ funnels: [...funnels, { ...funnels[0], name: ' Trial ' }] })
+      .expect(400);
+    const read = await http
+      .get(base + '?start=2026-09-15&end=2026-09-16')
+      .set(auth())
+      .expect(200);
+    expect(read.body).toMatchObject({
+      visits,
+      funnels,
+      home: site,
+      snapshot: null,
+    });
+    const other = await http
+      .get(base + '?start=2026-09-16&end=2026-09-17')
+      .set(auth())
+      .expect(200);
+    expect(other.body.visits).toEqual([]);
   });
 
   it('checker: shared property connects and backfills; unshared stays pending', async () => {
@@ -1989,6 +2043,11 @@ describe('Spider API (e2e)', () => {
 
     // read / export
     await http.get(`/properties/${propertyId}`).set(asB).expect(404);
+    await http.get(`/properties/${propertyId}/links`).set(asB).expect(404);
+    await http
+      .post(`/properties/${propertyId}/links/crawl`)
+      .set(asB)
+      .expect(404);
     await http
       .get(`/reports/property/${propertyId}/export.csv?section=queries`)
       .set(asB)

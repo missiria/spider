@@ -35,7 +35,10 @@ const SIDEBAR_KEY = "spider-sidebar";
 
 function readCollapsed(): boolean {
   try {
-    return window.localStorage.getItem(SIDEBAR_KEY) === "collapsed";
+    const saved = window.localStorage.getItem(SIDEBAR_KEY);
+    if (saved) return saved === "collapsed";
+    // phones: the open sidebar would leave the page about 100 px of width
+    return window.matchMedia("(max-width: 767px)").matches;
   } catch {
     return false;
   }
@@ -140,7 +143,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-end border-b border-border bg-surface px-4 lg:px-8">
           <AccountMenu />
         </header>
-        <main className="min-w-0 flex-1 px-6 py-6 lg:px-8">{children}</main>
+        <main className="min-w-0 flex-1 px-3 py-6 sm:px-6 lg:px-8">
+          {children}
+        </main>
       </div>
     </div>
   );
