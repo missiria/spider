@@ -91,11 +91,15 @@ export function graph(data: GraphData) {
     p.links.map((l) => {
       urls.add(l.to);
       const dest = resolve(l.to) || l.to;
-      add(outgoing, p.url, dest);
-      add(incoming, dest, p.url);
-      if (!broken(l.to) && pages.get(dest)?.status === 200) {
-        add(valid, p.url, dest);
-        add(reverse, dest, p.url);
+      // A link that redirects back to its own page stays in the link table
+      // but is not a navigation step (no self-loop in the diagram or routes).
+      if (dest !== p.url) {
+        add(outgoing, p.url, dest);
+        add(incoming, dest, p.url);
+        if (!broken(l.to) && pages.get(dest)?.status === 200) {
+          add(valid, p.url, dest);
+          add(reverse, dest, p.url);
+        }
       }
       return { ...l, from: p.url, dest, broken: broken(l.to) };
     }),
@@ -126,15 +130,24 @@ export function graph(data: GraphData) {
   function issues(goal: string) {
     const toGoal = traverse(reverse, resolve(goal));
     const items: { url: string; reason: string; suggestion?: string }[] = [];
-    for (const url of urls) {
-      const p = pages.get(url);
-      if (!p || p.error || p.status !== 200) continue;
-      const words = (s: string) =>
-        new Set(
+    // Tokenize each URL once: the suggestion search compares every
+    // unreachable page with every reachable one.
+    const cache = new Map<string, Set<string>>();
+    const words = (s: string) => {
+      let set = cache.get(s);
+      if (!set) {
+        set = new Set(
           (path(s) + " " + (pages.get(s)?.title ?? ""))
             .toLowerCase()
             .match(/[\p{L}\d]{4,}/gu),
         );
+        cache.set(s, set);
+      }
+      return set;
+    };
+    for (const url of urls) {
+      const p = pages.get(url);
+      if (!p || p.error || p.status !== 200) continue;
       if (!reachable.has(url)) {
         const tokens = words(url);
         const source = [...reachable.keys()]

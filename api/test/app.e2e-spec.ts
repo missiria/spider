@@ -243,6 +243,12 @@ describe('Spider API (e2e)', () => {
       .set(auth())
       .send({ site: 'https://example.org/', visits })
       .expect(400);
+    // names identify saved funnels: duplicates (after trimming) are refused
+    await http
+      .post(base + '/funnels')
+      .set(auth())
+      .send({ funnels: [...funnels, { ...funnels[0], name: ' Trial ' }] })
+      .expect(400);
     const read = await http
       .get(base + '?start=2026-09-15&end=2026-09-16')
       .set(auth())

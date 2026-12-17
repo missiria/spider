@@ -8,6 +8,9 @@ import {
   Post,
   Query,
   ConflictException,
+  HttpException,
+  HttpStatus,
+  Logger,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -20,6 +23,22 @@ import { DimensionMetric } from '../metrics/entities/dimension-metric.entity';
 import { LinkMap } from './link-map.entity';
 import type { Funnel, Visit } from './link-map.entity';
 import { crawl, scope } from './crawl';
+
+// The crawler stops at 1,000 pages, so a larger seed list cannot add coverage
+// and would only inflate every response and the funnel pickers.
+export const INVENTORY_LIMIT = 2000;
+// Crawls run inside the API process: bound the parallel load and re-runs.
+export const MAX_CRAWLS = 2;
+export const CRAWL_COOLDOWN_MS = 5 * 60_000;
+
+export class CrawlError extends Error {}
+/** Explain a crawl with no usable page in words the site owner can act on. */
+export function emptyCrawlReason(statuses: number[]) {
+  const blocked = statuses.filter((s) => [401, 403, 429, 503].includes(s));
+  if (statuses.length && blocked.length >= statuses.length / 2)
+    return `The site refused the crawler (HTTP ${blocked[0]}). Allow the user agent Spider-LinkMap/1.0 in the site's firewall or CDN bot rules, then crawl again.`;
+  return 'No page returned readable HTML. Check that the site is online and serves HTML, then crawl again.';
+}
 
 function key(p: Property) {
   return { property_id: p.id, workspace_id: p.workspace_id };
@@ -59,9 +78,10 @@ export function validateVisits(site: string, visits: Visit[]) {
 
 @Controller('properties/:id/links')
 export class LinksController {
+  private readonly log = new Logger(LinksController.name);
   private jobs = new Map<
     string,
-    { count: number; running: boolean; error?: string }
+    { count: number; running: boolean; error?: string; finished?: number }
   >();
   constructor(
     private properties: PropertiesService,
@@ -76,17 +96,26 @@ export class LinksController {
       this.urls.find({
         select: { url: true },
         where: { property_id: id, in_sitemap: true },
+        take: INVENTORY_LIMIT,
       }),
+      // Pages with the most search clicks first, so the cap keeps the landings that matter.
       this.dims
         .createQueryBuilder('m')
-        .select('DISTINCT m.key_text', 'url')
+        .select('m.key_text', 'url')
         .where('m.property_id = :id AND m.dimension = :dimension', {
           id,
           dimension: 'page',
         })
+        .groupBy('m.key_text')
+        .orderBy('SUM(m.clicks)', 'DESC')
+        .addOrderBy('SUM(m.impressions)', 'DESC')
+        .limit(INVENTORY_LIMIT)
         .getRawMany<{ url: string }>(),
     ]);
-    return [...new Set([...tracked, ...gsc].map((v) => v.url))];
+    return [...new Set([...gsc, ...tracked].map((v) => v.url))].slice(
+      0,
+      INVENTORY_LIMIT,
+    );
   }
   @Get()
   async graph(
@@ -125,24 +154,49 @@ export class LinksController {
     if (p.status !== 'connected')
       throw new ConflictException('Connect the property first');
     const k = JSON.stringify(key(p));
-    if (this.jobs.get(k)?.running) return this.jobs.get(k);
-    const job = { count: 0, running: true, error: '' };
+    const last = this.jobs.get(k);
+    if (last?.running) return last;
+    if (last?.finished && Date.now() - last.finished < CRAWL_COOLDOWN_MS)
+      throw new HttpException(
+        'This site was crawled a few minutes ago. Retry later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    if ([...this.jobs.values()].filter((j) => j.running).length >= MAX_CRAWLS)
+      throw new HttpException(
+        'Other crawls are running. Retry in a few minutes.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    const job: {
+      count: number;
+      running: boolean;
+      error: string;
+      finished?: number;
+    } = { count: 0, running: true, error: '' };
     this.jobs.set(k, job);
     void this.inventory(id)
       .then((seeds) => crawl(p.site_url, seeds, (n) => (job.count = n)))
       .then(async (snapshot) => {
         if (!snapshot.pages.some((page) => page.status === 200 && !page.error))
-          throw new Error('Empty crawl');
+          throw new CrawlError(
+            emptyCrawlReason(snapshot.pages.map((page) => page.status)),
+          );
         await this.maps.upsert({ ...key(p), snapshot }, [
           'property_id',
           'workspace_id',
         ]);
       })
-      .catch(() => {
-        job.error = 'Crawl failed. Check site access and retry.';
+      .catch((err: unknown) => {
+        this.log.warn(
+          `Crawl failed for property ${p.id}: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        job.error =
+          err instanceof CrawlError
+            ? err.message
+            : 'Crawl failed. Check site access and retry.';
       })
       .finally(() => {
         job.running = false;
+        job.finished = Date.now();
       });
     return job;
   }
@@ -172,13 +226,14 @@ export class LinksController {
         ),
       );
       return {
-        name: f.name,
+        name: f.name.trim(),
         entries: f.entries,
         steps: f.steps,
         goal: f.goal,
         event: f.event,
       };
     });
+    check(new Set(funnels.map((f) => f.name)).size === funnels.length);
     await this.maps.upsert({ ...key(p), funnels }, [
       'property_id',
       'workspace_id',

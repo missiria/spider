@@ -493,7 +493,7 @@ function TopTable({
         </div>
       ) : (
         <>
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className={`w-full text-sm ${wide ? "table-fixed" : ""}`}>
               {wide && (
                 <colgroup>
@@ -803,7 +803,11 @@ export default function PropertyPage() {
           >
             Full resync
           </Button>
-          <PropertyTransferButton propertyId={p.id} propertyName={p.display_name} siteUrl={p.site_url} />
+          <PropertyTransferButton
+            propertyId={p.id}
+            propertyName={p.display_name}
+            siteUrl={p.site_url}
+          />
         </div>
       </div>
 

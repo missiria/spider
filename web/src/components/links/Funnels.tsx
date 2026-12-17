@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { Funnel, Graph, measure, path, Visit } from "./graph";
 import { control } from "./Diagram";
 
@@ -18,22 +19,21 @@ export function Funnels({
 }) {
   const { counts, paths } = measure(visits, f);
   const urls = g.urls.filter((u) => URL.canParse(u));
+  // One shared suggestion list instead of a full <option> list per picker:
+  // large properties have thousands of URLs and up to 31 pickers.
+  const listId = useId();
   function choose(label: string, url: string, change: (v: string) => void) {
     return (
       <label className="grid min-w-0 flex-1 gap-1 text-xs font-medium text-muted">
         {label}
-        <select
+        <input
+          type="search"
+          list={listId}
+          placeholder="Search a page URL"
           className={control + " w-full min-w-0 truncate text-foreground"}
           value={url}
-          onChange={(e) => change(e.target.value)}
-        >
-          <option value="">Choose a page</option>
-          {urls.map((u) => (
-            <option key={u} value={u}>
-              {path(u)} · {new URL(u).host}
-            </option>
-          ))}
-        </select>
+          onChange={(e) => change(e.target.value.trim())}
+        />
       </label>
     );
   }
@@ -70,10 +70,21 @@ export function Funnels({
       </div>
     );
   }
-  const valid = !!f.goal && f.entries.every(Boolean) && f.steps.every(Boolean);
+  const known = new Set(urls);
+  const valid =
+    known.has(f.goal) &&
+    f.entries.every((u) => known.has(u)) &&
+    f.steps.every((u) => known.has(u));
   const others = saved.filter((item) => item.name !== f.name);
   return (
     <div className="grid gap-4">
+      <datalist id={listId}>
+        {urls.map((u) => (
+          <option key={u} value={u}>
+            {path(u)}
+          </option>
+        ))}
+      </datalist>
       <div className="flex flex-wrap gap-2">
         {saved.map((item) => (
           <button key={item.name} className={control} onClick={() => set(item)}>
