@@ -47,3 +47,36 @@ describe('property link discovery', () => {
     expect(scope(home + 'docs/').internal('/')).toBeUndefined();
   });
 });
+
+it('audits image markup per occurrence without requesting image resources', async () => {
+  const visited: string[] = [];
+  const result = await crawl(
+    home,
+    [],
+    () => {},
+    async (url) => {
+      visited.push(url);
+      return {
+        status: 200,
+        html: `<base href="/assets/"><nav><img src="logo.jpg"></nav>
+ <img src="logo.jpg" alt="Brand"><img src="logo.jpg" alt="">
+ <footer><img data-src="//cdn.example.org/image.jpg" alt="  "></footer>
+ <img src="data:image/png,abc"><img hidden src="hidden.png"><img src="javascript:void(0)">`,
+      };
+    },
+    0,
+  );
+  expect(visited).toEqual([home]);
+  expect(result.pages[0].imageAudit).toEqual({
+    checked: 4,
+    findings: [
+      { url: home + 'assets/logo.jpg', kind: 'missing', placement: 'menu' },
+      { url: home + 'assets/logo.jpg', kind: 'empty', placement: 'body' },
+      {
+        url: 'https://cdn.example.org/image.jpg',
+        kind: 'empty',
+        placement: 'footer',
+      },
+    ],
+  });
+});

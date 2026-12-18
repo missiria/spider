@@ -4,6 +4,7 @@ import { api, errorMessage } from "@/lib/api";
 import { copyCell } from "@/lib/exportTable";
 import { GraphData, graph, Graph, Funnel, path } from "./graph";
 import { control, Diagram, download } from "./Diagram";
+import { SiteAudit } from "./SiteAudit";
 import { Funnels } from "./Funnels";
 import type { KeyFilters } from "@/lib/types";
 
@@ -13,11 +14,13 @@ type Props = {
   period: { start: string; end: string };
   filters: KeyFilters;
   initial: string;
+  auditMode?: boolean;
   close: () => void;
 };
 export function LinkMap(props: Props) {
   const base = "/properties/" + props.id + "/links";
   const [data, setData] = useState<GraphData>();
+  const [starting, setStarting] = useState(false);
   const [error, setError] = useState("");
   const [version, reload] = useState(0);
   const [job, setJob] = useState<GraphData["job"]>();
@@ -73,31 +76,56 @@ export function LinkMap(props: Props) {
   async function post(endpoint: string, body: unknown) {
     try {
       setError("");
+      if (endpoint === "crawl") setStarting(true);
       const result = await api.post(base + "/" + endpoint, body);
       if (endpoint === "crawl") setJob(result.data);
       else reload((v) => v + 1);
     } catch (e) {
       setError(errorMessage(e));
+    } finally {
+      if (endpoint === "crawl") setStarting(false);
     }
   }
   return (
     <section
       className="grid min-w-0 grid-cols-1 gap-4 rounded-xl border border-border bg-surface p-4"
-      aria-label="Internal links and funnels"
+      aria-label={props.auditMode ? "Site audit" : "Internal links and funnels"}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="mr-auto font-semibold">Internal links &amp; funnels</h2>
+        <h2 className="mr-auto font-semibold">
+          {props.auditMode ? "Site audit" : "Internal links & funnels"}
+        </h2>
         <button
           className={control}
-          disabled={job?.running}
+          disabled={!data || starting || job?.running}
           onClick={() => post("crawl", {})}
         >
-          {job?.running ? "Crawling · " + job.count : "Crawl site"}
+          {starting
+            ? "Starting…"
+            : job?.running
+              ? "Scanning · " + job.count
+              : props.auditMode
+                ? data?.snapshot
+                  ? "Scan again"
+                  : "Scan property"
+                : "Crawl site"}
         </button>
         <button className={control} onClick={props.close}>
           Close
         </button>
       </div>
+      {job?.running && (
+        <div
+          role="status"
+          className="rounded-lg bg-primary-soft px-3 py-2 text-sm text-primary"
+        >
+          {job.count} URLs checked.{" "}
+          {data?.snapshot
+            ? "Previous results remain visible until this scan finishes."
+            : ""}{" "}
+          You can close this panel while the scan runs.
+        </div>
+      )}
       {(error || job?.error) && (
         <p role="alert" className="text-sm text-danger">
           {error || job?.error}{" "}
@@ -108,6 +136,7 @@ export function LinkMap(props: Props) {
         <Explorer
           data={data}
           initial={props.initial}
+          auditMode={props.auditMode}
           post={post}
           site={props.site}
           period={props.period}
@@ -172,6 +201,7 @@ export function LinkMap(props: Props) {
 }
 
 const tabs = [
+  "Issues",
   "Overview",
   "Page flow",
   "Funnels",
@@ -181,18 +211,20 @@ const tabs = [
 export function Explorer({
   data,
   initial,
+  auditMode,
   post,
   period,
 }: {
   data: GraphData;
   initial: string;
+  auditMode?: boolean;
   site: string;
   period: Props["period"];
   post: (endpoint: string, body: unknown) => void;
 }) {
   const g = useMemo(() => graph(data), [data]);
   const [tab, setTab] = useState<(typeof tabs)[number]>(
-    initial ? "Page flow" : "Overview",
+    auditMode ? "Issues" : initial ? "Page flow" : "Overview",
   );
   const [history, setHistory] = useState([initial || data.home]);
   const selected = history[history.length - 1];
@@ -224,9 +256,11 @@ export function Explorer({
     <>
       <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
         <span>{g.urls.length} pages</span>
-        <span>
-          GSC {period.start} – {period.end}
-        </span>
+        {tab !== "Issues" && (
+          <span>
+            GSC {period.start} – {period.end}
+          </span>
+        )}
         <span>
           {data.snapshot
             ? "Crawled " +
@@ -234,7 +268,7 @@ export function Explorer({
               " · " +
               data.snapshot.pages.length +
               " checked"
-            : "No crawl yet · Crawl site to discover links"}
+            : "No scan yet"}
         </span>
         {data.snapshot?.partial && (
           <span className="text-warning">
@@ -244,18 +278,19 @@ export function Explorer({
         {data.metrics === null && (
           <span>Page metrics unavailable with this filter</span>
         )}
-        {data.visits.length ? (
-          <label className="ml-auto flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={measured}
-              onChange={(e) => toggle(e.target.checked)}
-            />
-            Measured · {data.visits.length} sessions
-          </label>
-        ) : (
-          <span className="ml-auto">No tracking data</span>
-        )}
+        {tab !== "Issues" &&
+          (data.visits.length ? (
+            <label className="ml-auto flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={measured}
+                onChange={(e) => toggle(e.target.checked)}
+              />
+              Measured · {data.visits.length} sessions
+            </label>
+          ) : (
+            <span className="ml-auto">No tracking data</span>
+          ))}
       </div>
       <nav className="flex flex-wrap gap-1 border-b border-border pb-2">
         {tabs.map((t) => (
@@ -274,6 +309,9 @@ export function Explorer({
           </button>
         ))}
       </nav>
+      {tab === "Issues" && (
+        <SiteAudit g={g} partial={!!data.snapshot?.partial} go={go} />
+      )}
       {(tab === "Overview" || tab === "Page flow") && (
         <>
           <div className="flex flex-wrap gap-2">
