@@ -2,8 +2,8 @@
 
 import { PropertyTransferButton } from "@/components/TransferDialog";
 import Link from "next/link";
-import { useParams } from "next/navigation";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useParams, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "react-toastify";
 import {
   CartesianGrid,
@@ -29,6 +29,8 @@ import { ExportMenu, type ExportMenuItem } from "@/components/ExportMenu";
 import { copyText, toTsv, topRowsTable } from "@/lib/exportTable";
 import { PeriodPicker } from "@/components/PeriodPicker";
 import { SavedViews } from "@/components/SavedViews";
+import { PropertySwitcher } from "@/components/PropertySwitcher";
+import { periodFromSearch, periodSearch } from "@/lib/propertySwitch";
 import {
   Button,
   Card,
@@ -657,21 +659,51 @@ function TopTable({
 export default function PropertyPage() {
   const params = useParams<{ id: string }>();
   const id = Number(params.id);
+  // one fresh view per property (MISS-0219): a switch never shows the previous property's
+  // header, KPIs, chart or tables, and its filters / link map / late responses are dropped
+  return <PropertyView key={id} id={id} />;
+}
+
+/** Header row shown while loading or on error, so another property can still be picked. */
+function PendingHeader({ id }: { id: number }) {
+  return (
+    <div className="mb-4">
+      <PropertySwitcher id={id} />
+    </div>
+  );
+}
+
+function PropertyView({ id }: { id: number }) {
+  const search = useSearchParams();
   const [linkView, openLinks] = useState<{ id: number; url: string } | null>(
     null,
   );
-  const [period, setPeriod] = useState<PeriodSelection>(DEFAULT_PERIOD);
+  // the date range lives in the URL: refresh, Back/Forward and a property switch keep it
+  const [period, setPeriod] = useState<PeriodSelection>(() =>
+    search ? periodFromSearch(search.toString()) : DEFAULT_PERIOD,
+  );
+  useEffect(() => {
+    const next = `${window.location.pathname}${periodSearch(period)}`;
+    if (next !== `${window.location.pathname}${window.location.search}`)
+      window.history.replaceState(window.history.state, "", next);
+  }, [period]);
   const [filters, setFilters] = useState<KeyFilters>({});
   const [data, setData] = useState<PropertyDetail | null>(null);
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // only the latest request may paint: a slow answer for an older period/filter is ignored
+  const seq = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++seq.current;
     try {
-      setData(await getProperty(id, periodParams(period), filters));
+      const next = await getProperty(id, periodParams(period), filters);
+      if (mine !== seq.current || next.property.id !== id) return;
+      setData(next);
       setError(null);
     } catch (err) {
+      if (mine !== seq.current) return;
       const msg = errorMessage(err);
       // a bad regex must not blank the page: keep the last data, surface the message
       if (/regular expression|filter/i.test(msg)) toast.error(msg);
@@ -682,6 +714,13 @@ export default function PropertyPage() {
   useEffect(() => {
     void load();
   }, [load]);
+  // unmount (property switch): any answer still in flight is stale
+  useEffect(
+    () => () => {
+      seq.current++;
+    },
+    [],
+  );
 
   // poll while a sync is running or access is pending
   useEffect(() => {
@@ -737,6 +776,7 @@ export default function PropertyPage() {
   if (error) {
     return (
       <AppShell>
+        <PendingHeader id={id} />
         <ErrorBox message={error} />
       </AppShell>
     );
@@ -744,6 +784,7 @@ export default function PropertyPage() {
   if (!data) {
     return (
       <AppShell>
+        <PendingHeader id={id} />
         <Spinner />
       </AppShell>
     );
@@ -759,15 +800,17 @@ export default function PropertyPage() {
   return (
     <AppShell>
       <div className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-3">
-            <h1 className="text-2xl font-semibold tracking-tight">
-              {p.display_name}
+        <div className="min-w-0 max-w-full">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <h1 className="min-w-0 max-w-full">
+              <PropertySwitcher id={p.id} name={p.display_name} />
             </h1>
             <StatusChip status={p.status} />
             {p.syncing && <span className="text-xs text-muted">syncing…</span>}
           </div>
-          <p className="mt-1 font-mono text-xs text-muted">{p.site_url}</p>
+          <p className="mt-1 break-all font-mono text-xs text-muted">
+            {p.site_url}
+          </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {p.status === "connected" ? (
