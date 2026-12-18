@@ -354,6 +354,117 @@ describe('Spider API (e2e)', () => {
     });
   });
 
+  it('content performance: union of both periods, complete comparison only, live query drill-down (MISS-0220)', async () => {
+    const base = `/properties/${propertyId}/content`;
+    // the page history the backfill stored depends on the real clock (GSC_DIMENSION_BACKFILL_DAYS
+    // back from today): build both windows from what is stored instead of fixed dates
+    const [stored] = await app
+      .get(DataSource)
+      .query(
+        "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') mn, DATE_FORMAT(MAX(date), '%Y-%m-%d') mx, COUNT(DISTINCT date) n FROM dimension_metrics WHERE property_id = ? AND dimension = 'page'",
+        [propertyId],
+      );
+    const day = (iso: string, n: number) =>
+      new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+    const half = Math.floor(Number(stored.n) / 2);
+    expect(half).toBeGreaterThanOrEqual(7);
+    const range = `start=${day(stored.mx, -(half - 1))}&end=${stored.mx}`;
+    const s = await http.get(`${base}?${range}`).set(auth()).expect(200);
+    expect(s.body.previousPeriod).toEqual({
+      start: day(stored.mx, -(2 * half - 1)),
+      end: day(stored.mx, -half),
+    });
+    expect(s.body.comparison).toMatchObject({
+      complete: true,
+      expected_days: half,
+      current_days: half,
+      previous_days: half,
+    });
+    expect(s.body.thresholds.min_impressions).toBeGreaterThan(0);
+    for (const m of ['top', 'gaining', 'losing', 'opportunities']) {
+      expect(s.body.lists[m].rows.length).toBeLessThanOrEqual(5);
+    }
+    // Top reconciles with the Top pages breakdown of the same period
+    const d = await http
+      .get(`/properties/${propertyId}?${range}`)
+      .set(auth())
+      .expect(200);
+    expect(s.body.lists.top.rows.map((r: { url: string }) => r.url)).toEqual(
+      d.body.breakdowns.page.rows
+        .slice(0, 5)
+        .map((r: { key: string }) => r.key),
+    );
+    expect(s.body.totals.current_clicks).toBe(
+      d.body.breakdowns.page.rows.reduce(
+        (n: number, r: { clicks: number }) => n + r.clicks,
+        0,
+      ),
+    );
+    const gain = s.body.lists.gaining.rows;
+    for (let i = 1; i < gain.length; i += 1)
+      expect(gain[i - 1].delta.clicks).toBeGreaterThanOrEqual(
+        gain[i].delta.clicks,
+      );
+    if (gain.length) expect(s.body.highlights.gain.url).toBe(gain[0].url);
+    const loss = s.body.lists.losing.rows;
+    for (const r of loss) expect(r.delta.clicks).toBeLessThan(0);
+
+    // one mode, full list
+    const all = await http
+      .get(`${base}?${range}&mode=losing&limit=500`)
+      .set(auth())
+      .expect(200);
+    expect(all.body.total).toBe(s.body.lists.losing.total);
+    expect(all.body.rows.length).toBe(Math.min(500, all.body.total));
+    await http.get(`${base}?${range}&mode=nope`).set(auth()).expect(400);
+    await http.get(`${base}?${range}&limit=0`).set(auth()).expect(400);
+
+    // page regex applies; a query filter makes it unavailable
+    const f = await http
+      .get(`${base}?${range}&mode=top&include_page=/es/`)
+      .set(auth())
+      .expect(200);
+    for (const r of f.body.rows) expect(r.url).toMatch(/\/es\//);
+    const x = await http
+      .get(`${base}?${range}&include_query=iptv`)
+      .set(auth())
+      .expect(200);
+    expect(x.body.unavailable.reason).toBe('cross_dimension');
+
+    // 90 days back reaches before the stored page history: no deltas, never a false drop
+    const long = await http
+      .get(`${base}?start=${stored.mn}&end=${stored.mx}`)
+      .set(auth())
+      .expect(200);
+    expect(long.body.comparison).toMatchObject({
+      complete: false,
+      reason: 'missing_previous',
+    });
+    expect(long.body.lists.losing.rows).toEqual([]);
+    expect(long.body.lists.gaining.rows).toEqual([]);
+    expect(long.body.lists.top.rows[0].state).toBe('no_history');
+
+    // query drill-down
+    const url = 'https://www.puntomira.com/es/prueba-gratis-puntomira/';
+    const q = await http
+      .get(`${base}/queries?${range}&url=${encodeURIComponent(url)}`)
+      .set(auth())
+      .expect(200);
+    expect(q.body.url).toBe(url);
+    expect(q.body.queries.length).toBeGreaterThan(0);
+    expect(q.body.queries.length).toBeLessThanOrEqual(10);
+    expect(q.body.query_coverage).toHaveProperty('partial');
+    await http
+      .get(
+        `${base}/queries?${range}&url=${encodeURIComponent('https://evil.example/')}`,
+      )
+      .set(auth())
+      .expect(400);
+    await http.get(`${base}/queries?${range}`).set(auth()).expect(400);
+  });
+
   it('saved views CRUD', async () => {
     const v = await http
       .post('/views')

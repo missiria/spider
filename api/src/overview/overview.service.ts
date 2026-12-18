@@ -485,7 +485,7 @@ export class OverviewService {
     };
   }
 
-  private async dimensionRows(
+  async dimensionRows(
     propertyId: number,
     dimension: Dimension,
     period: Period,
@@ -539,7 +539,7 @@ export class OverviewService {
     }));
   }
 
-  private async storedDays(
+  async storedDays(
     propertyId: number,
     dimension: Dimension,
     period: Period,

@@ -1,3 +1,9 @@
+import type {
+  ContentList,
+  ContentMode,
+  ContentSummary,
+  PageQueries,
+} from "./content";
 import axios, { AxiosError } from "axios";
 import type { PageSize } from "./pagination";
 import { announceSignOut, announceSwitch } from "./authSync";
@@ -290,6 +296,26 @@ export const getProperty = (
     })
     .then((r) => r.data);
 
+export const getContent = (
+  id: number,
+  p: PeriodParams,
+  filters: KeyFilters = {},
+  mode: "summary" | ContentMode = "summary",
+  limit?: number,
+) =>
+  api
+    .get<ContentSummary | ContentList>(`/properties/${id}/content`, {
+      params: { ...p, ...compact(filters), mode, limit },
+    })
+    .then((r) => r.data);
+
+export const getPageQueries = (id: number, p: PeriodParams, url: string) =>
+  api
+    .get<PageQueries>(`/properties/${id}/content/queries`, {
+      params: { ...p, url },
+    })
+    .then((r) => r.data);
+
 function compact<T extends object>(o: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(o).filter(([, v]) => v !== undefined && v !== ""),
@@ -388,7 +414,9 @@ export const updateOpportunity = (
 /** MISS-0207: run the re-measure of a monitored opportunity now (same computation as the daily job). */
 export const remeasureOpportunity = (id: number) =>
   api
-    .post<{ applied: boolean; opportunity: OpportunityDetail }>(`/opportunities/${id}/remeasure`)
+    .post<{ applied: boolean; opportunity: OpportunityDetail }>(
+      `/opportunities/${id}/remeasure`,
+    )
     .then((r) => r.data);
 
 /** Usage trace for "Copy AI prompt" (MISS-0190): one history line, no response body. */
