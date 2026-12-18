@@ -14,7 +14,7 @@ const PUBLIC_PATHS = [
   "/transfers/accept",
 ];
 
-export function middleware(req: NextRequest) {
+export function proxy(req: NextRequest) {
   const token = req.cookies.get(SESSION_COOKIE)?.value || null;
   const { pathname } = req.nextUrl;
   const isPublic = PUBLIC_PATHS.some(
