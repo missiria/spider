@@ -6,7 +6,8 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as dotenv from 'dotenv';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 // supertest is CommonJS and the api tsconfig has no esModuleInterop
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import request = require('supertest');
@@ -50,6 +51,57 @@ const { RemeasureService } = require('../src/opportunities/remeasure.service');
 
 describe('Spider API (e2e)', () => {
   afterEach(() => jest.useRealTimers()); // a test that pins Date never leaks it
+  /** last day of the recorded GSC daily fixtures (the DB is empty before the first backfill) */
+  const fixtureEnd = () => {
+    const dir = join(__dirname, '..', 'fixtures', 'gsc', 'daily');
+    let max = '';
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      const body = JSON.parse(readFileSync(join(dir, f), 'utf8')) as {
+        rows?: { keys: string[] }[];
+      };
+      for (const r of body.rows ?? []) if (r.keys[0] > max) max = r.keys[0];
+    }
+    if (!max) throw new Error('no GSC daily fixtures to pin today to');
+    return max;
+  };
+  /**
+   * Pin "today" to 3 days after the last data day (GSC data lag), so date windows
+   * computed from `new Date()` keep covering the fixtures whatever the real date
+   * (MISS-0173, MISS-0218). Only Date is faked: HTTP, timers and the DB driver run for real.
+   */
+  const pinTo = (lastDataDay: string) =>
+    jest.useFakeTimers({
+      now: new Date(`${lastDataDay}T12:00:00Z`).getTime() + 3 * 86_400_000,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  const pinTodayToFixtureFiles = () => pinTo(fixtureEnd());
+  const pinTodayToFixtures = async (propertyId?: number) => {
+    const ds = app.get(DataSource);
+    const [row] = (await ds.query(
+      propertyId === undefined
+        ? "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics"
+        : "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics WHERE property_id = ?",
+      propertyId === undefined ? [] : [propertyId],
+    )) as { d: string | null }[];
+    if (!row?.d) throw new Error('no fixture metrics to pin today to');
+    pinTo(row.d);
+    return row.d;
+  };
   let app: INestApplication;
   let http: ReturnType<typeof request>;
   let token = '';
@@ -267,6 +319,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('checker: shared property connects and backfills; unshared stays pending', async () => {
+    pinTodayToFixtureFiles(); // the backfill windows end 3 days before today (MISS-0218)
     const unshared = await http
       .post('/properties')
       .set(auth())
@@ -381,6 +434,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('opportunities: scan, dedupe, tracking with audit history', async () => {
+    await pinTodayToFixtures();
     const first = await http
       .post('/opportunities/scan')
       .set(auth())
@@ -647,6 +701,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('re-measure (MISS-0207): monitoring status, planned day, scan guard, cron verdict exactly once', async () => {
+    await pinTodayToFixtures();
     const ds = app.get(DataSource);
     const iso = (d: Date) => d.toISOString().slice(0, 10);
     const active = await http
@@ -2336,33 +2391,8 @@ describe('Spider API (e2e)', () => {
       ds.getRepository('Property').findOneByOrFail({ id: propertyId });
     const count = async (sql: string) =>
       Number((await ds.query(sql, [propertyId]))[0].n);
-    const end = (
-      await ds.query(
-        "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics WHERE property_id = ?",
-        [propertyId],
-      )
-    )[0].d as string;
-    // The incremental window ends 3 days before "today": pin today to the fixtures (MISS-0173),
-    // faking Date only so HTTP, timers and the database driver keep running for real.
-    jest.useFakeTimers({
-      now: new Date(`${end}T12:00:00Z`).getTime() + 3 * 86_400_000,
-      doNotFake: [
-        'hrtime',
-        'nextTick',
-        'performance',
-        'queueMicrotask',
-        'requestAnimationFrame',
-        'cancelAnimationFrame',
-        'requestIdleCallback',
-        'cancelIdleCallback',
-        'setImmediate',
-        'clearImmediate',
-        'setInterval',
-        'clearInterval',
-        'setTimeout',
-        'clearTimeout',
-      ],
-    });
+    // The incremental window ends 3 days before "today": pin today to the fixtures (MISS-0173)
+    await pinTodayToFixtures(propertyId);
 
     // 1. page cap hit on queries → partial, surfaced in API + health; query rows of the window kept
     const realQueryAll = gsc.queryAll.bind(gsc);
