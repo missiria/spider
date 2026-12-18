@@ -96,6 +96,9 @@ function pathOf(url: string): string {
 }
 
 import { LinkMap } from "@/components/links/LinkMap";
+import { ContentPerformance } from "@/components/content/ContentPerformance";
+import { ContentTable } from "@/components/content/ContentTable";
+import { exactUrlRegex, type ContentMode } from "@/lib/content";
 import { filtersFromConfig, splitKeys, toggleKey } from "@/lib/filters";
 
 function googleSiteSearch(host: string, keyword: string): string {
@@ -688,6 +691,12 @@ function PropertyView({ id }: { id: number }) {
       window.history.replaceState(window.history.state, "", next);
   }, [period]);
   const [filters, setFilters] = useState<KeyFilters>({});
+  const params = useMemo(() => periodParams(period), [period]);
+  // "View all" of the content widget (MISS-0220) takes the Top pages slot until closed
+  const [contentMode, setContentMode] = useState<Exclude<
+    ContentMode,
+    "top"
+  > | null>(null);
   const [data, setData] = useState<PropertyDetail | null>(null);
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -791,6 +800,14 @@ function PropertyView({ id }: { id: number }) {
   }
 
   const p = data.property;
+  const exploreLinks = (url: string) => {
+    openLinks({ id, url });
+    requestAnimationFrame(() =>
+      document
+        .getElementById("internal-links")
+        ?.scrollIntoView({ block: "start" }),
+    );
+  };
   const exportFor = {
     propertyId: id,
     query: { ...periodParams(period), ...filters },
@@ -1078,6 +1095,26 @@ function PropertyView({ id }: { id: number }) {
         )}
       </Card>
 
+      <ContentPerformance
+        key={id}
+        id={id}
+        params={params}
+        filters={filters}
+        onViewAll={(mode) => {
+          setContentMode(mode === "top" ? null : mode);
+          requestAnimationFrame(() =>
+            document
+              .getElementById("top-pages")
+              ?.scrollIntoView({ block: "start" }),
+          );
+        }}
+        onQueries={(url) => {
+          setFilters({ include_page: exactUrlRegex(url) });
+          window.scrollTo({ top: 0 });
+        }}
+        onLinks={exploreLinks}
+      />
+
       <div className="mt-6 flex flex-col gap-6">
         <TopTable
           title="Countries"
@@ -1117,33 +1154,39 @@ function PropertyView({ id }: { id: number }) {
             />
           )}
         </div>
-        <TopTable
-          explore={(url) => {
-            openLinks({ id, url });
-            requestAnimationFrame(() =>
-              document
-                .getElementById("internal-links")
-                ?.scrollIntoView({ block: "start" }),
-            );
-          }}
-          title={`Top pages · ${data.period.start} → ${data.period.end}`}
-          breakdown={data.breakdowns.page}
-          kind="page"
-          host={hostOf(p.site_url)}
-          regex={{
-            include: filters.include_page,
-            exclude: filters.exclude_page,
-          }}
-          onRegex={(v) =>
-            setFilters(
-              v.include || v.exclude
-                ? { include_page: v.include, exclude_page: v.exclude }
-                : {},
-            )
-          }
-          incomplete={unreliable("page")}
-          exportFor={exportFor}
-        />
+        <div id="top-pages" className="min-w-0 scroll-mt-20">
+          {contentMode ? (
+            <ContentTable
+              id={id}
+              params={params}
+              filters={filters}
+              mode={contentMode}
+              onClose={() => setContentMode(null)}
+              onLinks={exploreLinks}
+            />
+          ) : (
+            <TopTable
+              explore={exploreLinks}
+              title={`Top pages · ${data.period.start} → ${data.period.end}`}
+              breakdown={data.breakdowns.page}
+              kind="page"
+              host={hostOf(p.site_url)}
+              regex={{
+                include: filters.include_page,
+                exclude: filters.exclude_page,
+              }}
+              onRegex={(v) =>
+                setFilters(
+                  v.include || v.exclude
+                    ? { include_page: v.include, exclude_page: v.exclude }
+                    : {},
+                )
+              }
+              incomplete={unreliable("page")}
+              exportFor={exportFor}
+            />
+          )}
+        </div>
         <TopTable
           title={`Top queries · ${data.period.start} → ${data.period.end}`}
           breakdown={data.breakdowns.query}

@@ -165,6 +165,55 @@ export class GscService {
     }));
   }
 
+  /**
+   * Queries of ONE page over a period (MISS-0220 drill-down): query × page is not stored,
+   * so this is fetched live, on demand. Top `rowLimit` queries by clicks.
+   */
+  async queryPageQueries(
+    siteUrl: string,
+    startDate: string,
+    endDate: string,
+    pageUrl: string,
+    rowLimit = 1000,
+  ): Promise<GscRow[]> {
+    if (this.mock) {
+      const data = this.readFixture<{ rows?: GscRow[] }>(
+        `top/${GscService.fixtureHost(siteUrl)}.query_page.json`,
+      );
+      return (data?.rows ?? [])
+        .filter((r) => r.keys[1] === pageUrl)
+        .map((r) => ({ ...r, keys: [r.keys[0]] }))
+        .slice(0, rowLimit);
+    }
+    await this.pace();
+    const res = await this.withRetry(() =>
+      this.api().searchanalytics.query({
+        siteUrl,
+        requestBody: {
+          startDate,
+          endDate,
+          dimensions: ['query'],
+          dimensionFilterGroups: [
+            {
+              filters: [
+                { dimension: 'page', operator: 'equals', expression: pageUrl },
+              ],
+            },
+          ],
+          rowLimit,
+          type: 'web',
+        },
+      }),
+    );
+    return (res.data.rows ?? []).map((r) => ({
+      keys: r.keys ?? [],
+      clicks: r.clicks ?? 0,
+      impressions: r.impressions ?? 0,
+      ctr: r.ctr ?? 0,
+      position: r.position ?? 0,
+    }));
+  }
+
   /** All pages for a request, following startRow until a short page or the safety cap. */
   async queryAll(
     siteUrl: string,
