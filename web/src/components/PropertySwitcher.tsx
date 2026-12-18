@@ -5,7 +5,11 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Search } from "lucide-react";
 import { errorMessage, getProperties } from "@/lib/api";
-import { filterProperties, propertyHost, switchHref } from "@/lib/propertySwitch";
+import {
+  filterProperties,
+  propertyHost,
+  switchHref,
+} from "@/lib/propertySwitch";
 import type { PropertyRow } from "@/lib/types";
 
 // one list per tab: switching properties remounts the page, not this cache
@@ -38,7 +42,15 @@ const DOT: Record<PropertyRow["status"], string> = {
  * that opens a searchable list of the workspace's properties. Picking one opens the same report
  * for that property and keeps the date range (see switchHref).
  */
-export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?: string; size?: "lg" | "sm" }) {
+export function PropertySwitcher({
+  id,
+  name,
+  size = "lg",
+}: {
+  id: number;
+  name?: string;
+  size?: "lg" | "sm";
+}) {
   const router = useRouter();
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -80,24 +92,34 @@ export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?:
     if (!open) return;
     input.current?.focus();
     const onDown = (e: PointerEvent) => {
-      if (root.current && !root.current.contains(e.target as Node)) close(false);
+      if (root.current && !root.current.contains(e.target as Node))
+        close(false);
     };
     document.addEventListener("pointerdown", onDown);
     return () => document.removeEventListener("pointerdown", onDown);
-     
   }, [open]);
 
-  // keep the highlighted row on the current property when the list opens, on the first match after typing
+  // keep the highlighted row on the current property when the list opens, on the first match after typing.
+  // Depends on "loaded", not on the items array: a background refetch hands back a new array, and
+  // resetting then would throw away the row the user just moved to with the arrow keys.
+  const loaded = items !== null;
   useEffect(() => {
     if (!open) return;
-    const at = query ? 0 : Math.max(0, visible.findIndex((p) => p.id === id));
+    const at = query
+      ? 0
+      : Math.max(
+          0,
+          visible.findIndex((p) => p.id === id),
+        );
     setActive(at);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, query, items]);
+  }, [open, query, loaded]);
 
   useEffect(() => {
     if (!open) return;
-    document.getElementById(optionId(active))?.scrollIntoView?.({ block: "nearest" });
+    document
+      .getElementById(optionId(active))
+      ?.scrollIntoView?.({ block: "nearest" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, open]);
 
@@ -144,7 +166,10 @@ export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?:
         className={`relative -left-1.5 inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-0.5 text-left hover:bg-surface-muted ${size === "lg" ? "text-2xl font-semibold tracking-tight" : "text-sm font-medium"} focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary`}
       >
         <span className="truncate">{label}</span>
-        <ChevronsUpDown className={`${size === "lg" ? "h-5 w-5" : "h-4 w-4"} shrink-0 text-muted`} aria-hidden />
+        <ChevronsUpDown
+          className={`${size === "lg" ? "h-5 w-5" : "h-4 w-4"} shrink-0 text-muted`}
+          aria-hidden
+        />
       </button>
       {open && (
         <div
@@ -153,7 +178,10 @@ export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?:
         >
           <label className="relative block border-b border-border">
             <span className="sr-only">Search properties</span>
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted" aria-hidden />
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+              aria-hidden
+            />
             <input
               ref={input}
               type="search"
@@ -161,7 +189,9 @@ export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?:
               aria-expanded
               aria-controls={listId}
               aria-autocomplete="list"
-              aria-activedescendant={visible[active] ? optionId(active) : undefined}
+              aria-activedescendant={
+                visible[active] ? optionId(active) : undefined
+              }
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search by name or domain…"
@@ -172,7 +202,11 @@ export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?:
           {error ? (
             <div className="p-3 text-danger" role="alert">
               Could not load your properties. {error}{" "}
-              <button type="button" onClick={() => fetchList(true)} className="text-primary hover:underline">
+              <button
+                type="button"
+                onClick={() => fetchList(true)}
+                className="text-primary hover:underline"
+              >
                 Retry
               </button>
             </div>
@@ -182,31 +216,64 @@ export function PropertySwitcher({ id, name, size = "lg" }: { id: number; name?:
             </div>
           ) : visible.length === 0 ? (
             <div className="p-3 text-muted" role="status">
-              {items.length === 0 ? "No property in this workspace yet." : `No property matches “${query.trim()}”.`}
+              {items.length === 0
+                ? "No property in this workspace yet."
+                : `No property matches “${query.trim()}”.`}
             </div>
           ) : (
-            <ul id={listId} role="listbox" aria-label="Properties" className="max-h-80 overflow-auto p-1">
+            <ul
+              id={listId}
+              role="listbox"
+              aria-label="Properties"
+              className="max-h-80 overflow-auto p-1"
+            >
               {visible.map((p, i) => {
                 const selected = p.id === id;
                 return (
-                  <li key={p.id} id={optionId(i)} role="option" aria-selected={selected}>
+                  <li
+                    key={p.id}
+                    id={optionId(i)}
+                    role="option"
+                    aria-selected={selected}
+                  >
                     <Link
                       href={switchHref(p.id, pathname, window.location.search)}
                       tabIndex={-1}
                       onMouseEnter={() => setActive(i)}
                       onClick={(e) => {
-                        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+                        if (
+                          e.metaKey ||
+                          e.ctrlKey ||
+                          e.shiftKey ||
+                          e.button !== 0
+                        )
+                          return;
                         e.preventDefault();
                         go(p);
                       }}
                       className={`flex min-h-11 items-center gap-2 rounded px-2 py-1.5 ${i === active ? "bg-surface-muted" : ""}`}
                     >
-                      <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[p.status]}`} title={p.status} aria-hidden />
+                      <span
+                        className={`h-2 w-2 shrink-0 rounded-full ${DOT[p.status]}`}
+                        title={p.status}
+                        aria-hidden
+                      />
                       <span className="min-w-0 flex-1">
-                        <span className={`block truncate ${selected ? "font-semibold" : ""}`}>{p.display_name}</span>
-                        <span className="block truncate font-mono text-xs text-muted">{propertyHost(p.site_url)}</span>
+                        <span
+                          className={`block truncate ${selected ? "font-semibold" : ""}`}
+                        >
+                          {p.display_name}
+                        </span>
+                        <span className="block truncate font-mono text-xs text-muted">
+                          {propertyHost(p.site_url)}
+                        </span>
                       </span>
-                      {selected && <Check className="h-4 w-4 shrink-0 text-primary" aria-label="Current property" />}
+                      {selected && (
+                        <Check
+                          className="h-4 w-4 shrink-0 text-primary"
+                          aria-label="Current property"
+                        />
+                      )}
                     </Link>
                   </li>
                 );

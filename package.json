@@ -28,8 +28,37 @@
     "smoke": "bash scripts/smoke.sh"
   },
   "overrides": {
-    "next": {
-      "postcss": "8.5.12"
+    "postcss": "^8.5.35",
+    "gaxios": {
+      "uuid": "^11.1.1"
+    },
+    "googleapis-common": {
+      "uuid": "^11.1.1"
+    },
+    "typeorm": {
+      "glob": "^15.0.8"
+    },
+    "@nestjs/cli": {
+      "glob": "^15.0.8"
+    },
+    "@jest/reporters": {
+      "glob": "^15.0.8"
+    },
+    "jest-config": {
+      "glob": "^15.0.8"
+    },
+    "jest-runtime": {
+      "glob": "^15.0.8"
+    },
+    "test-exclude": {
+      "glob": "^15.0.8",
+      "minimatch": "^11.0.18"
+    },
+    "flat-cache": {
+      "rimraf": "^6.1.5"
+    },
+    "glob@15": {
+      "minimatch": "^11.0.18"
     }
   },
   "optionalDependencies": {
