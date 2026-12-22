@@ -18,6 +18,7 @@ import {
 import { getMe } from "@/lib/api";
 import { AccountMenu } from "@/components/AccountMenu";
 import { onSignOutElsewhere, startHeartbeat } from "@/lib/authSync";
+import { PreviewBanner } from "@/components/PreviewBanner";
 import { SpiderLogo } from "@/components/SpiderLogo";
 
 const NAV = [
@@ -143,6 +144,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-end border-b border-border bg-surface px-4 lg:px-8">
           <AccountMenu />
         </header>
+        <PreviewBanner />
         <main className="min-w-0 flex-1 px-3 py-6 sm:px-6 lg:px-8">
           {children}
         </main>

@@ -388,7 +388,9 @@ export const updateOpportunity = (
 /** MISS-0207: run the re-measure of a monitored opportunity now (same computation as the daily job). */
 export const remeasureOpportunity = (id: number) =>
   api
-    .post<{ applied: boolean; opportunity: OpportunityDetail }>(`/opportunities/${id}/remeasure`)
+    .post<{ applied: boolean; opportunity: OpportunityDetail }>(
+      `/opportunities/${id}/remeasure`,
+    )
     .then((r) => r.data);
 
 /** Usage trace for "Copy AI prompt" (MISS-0190): one history line, no response body. */
@@ -476,6 +478,8 @@ export interface AdminAccount {
   name: string;
   company: string | null;
   role: "admin" | "member";
+  /** admin of the operator workspace: no preview, no password change */
+  super_admin: boolean;
   is_active: boolean;
   approval_status: "approved" | "pending" | "rejected";
   created_at: string;
@@ -509,6 +513,37 @@ export const listAdminAccounts = () =>
     .then((r) => r.data.items);
 export const setAccountActive = (id: number, active: boolean) =>
   api.post(`/admin/accounts/${id}/${active ? "reactivate" : "deactivate"}`);
+export const setAccountPassword = (id: number, password: string) =>
+  api.post(`/admin/accounts/${id}/password`, { password });
+
+/**
+ * Opens a client account read-only (MITP-1070). Like a switch of account, the caller must do
+ * a full page load afterwards.
+ */
+export async function startPreview(id: number): Promise<void> {
+  const res = await fetch("/auth/preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new Error(data.message ?? "Could not open the preview");
+  }
+  clearStoredFilters();
+  announceSwitch();
+}
+
+export async function exitPreview(): Promise<void> {
+  const res = await fetch("/auth/preview", { method: "DELETE" });
+  // 404: another tab already left the preview
+  if (!res.ok && res.status !== 404) {
+    throw new Error("Could not leave the preview");
+  }
+  clearStoredFilters();
+  announceSwitch();
+}
+
 export const listAdminWorkspaces = () =>
   api
     .get<{ items: AdminWorkspace[] }>("/admin/workspaces")

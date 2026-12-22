@@ -90,6 +90,7 @@ describe('Spider API (e2e)', () => {
     // clean slate every run, keep the schema
     await ds.query('SET FOREIGN_KEY_CHECKS = 0');
     for (const t of [
+      'admin_actions',
       'link_maps',
       'property_transfer_events',
       'property_transfers',
@@ -2962,6 +2963,141 @@ describe('Spider API (e2e)', () => {
       .post('/admin/accounts/999999/deactivate')
       .set(auth())
       .expect(404);
+  });
+
+  it('client support: read-only preview and password change by a super admin (MITP-1070, MITP-1071)', async () => {
+    const workspaces = app.get(WorkspacesService);
+    const users = app.get(UsersService);
+    const ds = app.get(DataSource);
+    const as = (t: string) => ({ Authorization: `Bearer ${t}` });
+    const signIn = (email: string, password: string) =>
+      http.post('/auth/login').send({ email, password });
+    const ws = await workspaces.create('support-client', 'Support client');
+    const make = (email: string, role: string, workspaceId: number) =>
+      users.create({
+        email,
+        password: 'Old-client-pass-1',
+        name: email,
+        role,
+        workspaceId,
+      });
+    const client = await make('support@example.com', 'admin', ws.id);
+    const op = await workspaces.ensureDefault();
+    const otherAdmin = await make('second-op@example.com', 'admin', op.id);
+    const clientToken = (
+      await signIn('support@example.com', 'Old-client-pass-1').expect(200)
+    ).body.token as string;
+    const me = (await http.get('/auth/me').set(auth()).expect(200)).body;
+    const url = (id: number, what: string) => `/admin/accounts/${id}/${what}`;
+    const pw = { password: 'New-client-pass-2' };
+
+    // clients cannot use either; neither works on oneself, a super admin or nobody
+    await http.post(url(me.id, 'preview')).set(as(clientToken)).expect(403);
+    await http
+      .post(url(me.id, 'password'))
+      .set(as(clientToken))
+      .send(pw)
+      .expect(403);
+    for (const [id, status] of [
+      [me.id, 400],
+      [otherAdmin.id, 403],
+      [999999, 404],
+    ] as const) {
+      await http.post(url(id, 'preview')).set(auth()).expect(status);
+      await http.post(url(id, 'password')).set(auth()).send(pw).expect(status);
+    }
+
+    // the token is only handed to our own web server
+    process.env.INTERNAL_PROXY_SECRET = 'e2e-proxy-secret';
+    try {
+      await http.post(url(client.id, 'preview')).set(auth()).expect(403);
+      await http
+        .post(url(client.id, 'preview'))
+        .set({ ...auth(), 'x-spider-proxy-secret': 'e2e-proxy-secret' })
+        .expect(201);
+    } finally {
+      delete process.env.INTERNAL_PROXY_SECRET;
+    }
+
+    const open = async (by = auth()) =>
+      (await http.post(url(client.id, 'preview')).set(by).expect(201)).body
+        .token as string;
+    const preview = await open();
+    const seen = await http.get('/auth/me').set(as(preview)).expect(200);
+    expect(seen.body).toMatchObject({
+      email: 'support@example.com',
+      workspace_name: 'Support client',
+      impersonated_by: me.email,
+    });
+    const own = await http.get('/auth/me').set(as(clientToken)).expect(200);
+    expect(own.body.impersonated_by).toBeUndefined();
+
+    // reads work, writes do not, and there is no way back up to /admin
+    await http.get('/properties').set(as(preview)).expect(200);
+    const refused = await http
+      .patch('/auth/me')
+      .set(as(preview))
+      .send({ name: 'Changed' })
+      .expect(403);
+    expect(refused.body.message).toMatch(/Read-only preview/);
+    await http.post('/auth/revoke-sessions').set(as(preview)).expect(403);
+    await http.post('/views').set(as(preview)).send({}).expect(403);
+    await http.get('/admin/whoami').set(as(preview)).expect(403);
+
+    // exit ends the preview only
+    await http.post('/auth/logout').set(as(preview)).expect(204);
+    await http.get('/auth/me').set(as(preview)).expect(401);
+    await http.get('/auth/me').set(as(clientToken)).expect(200);
+
+    // it dies with the rights of the super admin who opened it
+    const opToken = (
+      await signIn('second-op@example.com', 'Old-client-pass-1').expect(200)
+    ).body.token as string;
+    const second = await open(as(opToken));
+    await http.get('/auth/me').set(as(second)).expect(200);
+    await http
+      .post(`/admin/accounts/${otherAdmin.id}/deactivate`)
+      .set(auth())
+      .expect(204);
+    await http.get('/auth/me').set(as(second)).expect(401);
+
+    // password: weak refused, then old password, sessions and preview all stop working
+    await http
+      .post(url(client.id, 'password'))
+      .set(auth())
+      .send({ password: 'short1' })
+      .expect(400);
+    const third = await open();
+    await http
+      .post(url(client.id, 'password'))
+      .set(auth())
+      .send(pw)
+      .expect(204);
+    await http.get('/auth/me').set(as(clientToken)).expect(401);
+    await http.get('/auth/me').set(as(third)).expect(401);
+    await signIn('support@example.com', 'Old-client-pass-1').expect(401);
+    await signIn('support@example.com', pw.password).expect(200);
+
+    // a deactivated account: no preview, and a new password does not reactivate it
+    await http.post(url(client.id, 'deactivate')).set(auth()).expect(204);
+    await http.post(url(client.id, 'preview')).set(auth()).expect(400);
+    await http
+      .post(url(client.id, 'password'))
+      .set(auth())
+      .send(pw)
+      .expect(204);
+    await signIn('support@example.com', pw.password).expect(401);
+
+    const log = await ds.query(
+      'SELECT action, COUNT(*) AS n FROM admin_actions WHERE target_id = ? GROUP BY action ORDER BY action',
+      [client.id],
+    );
+    expect(
+      log.map((r: { action: string; n: string }) => [r.action, Number(r.n)]),
+    ).toEqual([
+      ['preview', 4],
+      ['set_password', 2],
+    ]);
   });
 
   it('account switcher: accounts of one browser are independent sessions, each with its avatar (MISS-0206)', async () => {

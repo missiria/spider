@@ -12,6 +12,7 @@ import { Property } from '../properties/entities/property.entity';
 import { User } from '../users/entities/user.entity';
 import { WorkspaceMember } from '../workspaces/entities/workspace-member.entity';
 import { Workspace } from '../workspaces/entities/workspace.entity';
+import { DEFAULT_WORKSPACE_SLUG } from '../workspaces/workspaces.service';
 
 /**
  * Cross-tenant reads and account actions for /x-dashboard (MISS-0124). Every caller is behind
@@ -70,6 +71,9 @@ export class AdminService {
       ...r,
       avatar_hash: avatarHash(String(r.email ?? '')),
       is_active: Boolean(Number(r.is_active)),
+      // preview and password change are for client accounts only (MITP-1070, MITP-1071)
+      super_admin:
+        r.role === 'admin' && r.workspace_slug === DEFAULT_WORKSPACE_SLUG,
     }));
   }
 

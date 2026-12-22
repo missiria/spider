@@ -9,6 +9,7 @@ import { AppController } from './app.controller';
 import { AuthGuard } from './auth/auth.guard';
 import { AuthModule } from './auth/auth.module';
 import { ClientIpThrottlerGuard } from './auth/client-ip.throttler.guard';
+import { PreviewReadOnlyGuard } from './auth/preview-read-only.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { DefaultAdminSeeder } from './bootstrap/default-admin.seeder';
 import { GscModule } from './gsc/gsc.module';
@@ -77,6 +78,7 @@ import { WorkspacesModule } from './workspaces/workspaces.module';
   providers: [
     { provide: APP_GUARD, useClass: ClientIpThrottlerGuard },
     { provide: APP_GUARD, useClass: AuthGuard },
+    { provide: APP_GUARD, useClass: PreviewReadOnlyGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
     DefaultAdminSeeder,
   ],

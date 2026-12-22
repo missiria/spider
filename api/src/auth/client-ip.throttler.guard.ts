@@ -34,6 +34,18 @@ export function clientIp(req: Request): string {
   return req.ip ?? req.socket?.remoteAddress ?? 'unknown';
 }
 
+/**
+ * Whether the call comes from our own Next server. Always true when no INTERNAL_PROXY_SECRET
+ * is configured (local dev, tests); production sets it.
+ */
+export function fromWebServer(req: Request): boolean {
+  const secret = process.env.INTERNAL_PROXY_SECRET ?? '';
+  const provided = req.headers[PROXY_SECRET_HEADER];
+  return (
+    !secret || (typeof provided === 'string' && safeEqual(provided, secret))
+  );
+}
+
 function safeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) return false;
   let diff = 0;

@@ -5,6 +5,7 @@ import {
   ACCOUNTS_COOKIE,
   ACCOUNTS_MAX_AGE,
   SESSION_COOKIE,
+  findAccount,
   parseAccounts,
   readClaims,
   serializeAccounts,
@@ -33,10 +34,24 @@ export function storedAccounts(req: NextRequest): string[] {
   );
 }
 
-/** Id of the account `spider_session` belongs to, if any. */
+/** Id of the signed-in account `spider_session` belongs to; none during a preview. */
 export function activeAccountId(req: NextRequest): number | null {
   const token = req.cookies.get(SESSION_COOKIE)?.value;
-  return token ? (readClaims(token)?.id ?? null) : null;
+  const claims = token ? readClaims(token) : null;
+  return claims && !claims.imp ? claims.id : null;
+}
+
+/** The preview token in use, if the active session is a preview (MITP-1070). */
+export function activePreview(req: NextRequest): string | null {
+  const token = req.cookies.get(SESSION_COOKIE)?.value;
+  return token && readClaims(token)?.imp ? token : null;
+}
+
+/** The stored session of the super admin behind the current preview, to go back to. */
+export function previewOperatorToken(req: NextRequest): string | null {
+  const token = activePreview(req);
+  const operatorId = token ? readClaims(token)?.imp : undefined;
+  return operatorId ? findAccount(storedAccounts(req), operatorId) : null;
 }
 
 export function writeAccounts(

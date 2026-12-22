@@ -102,7 +102,9 @@ export function AccountMenu() {
   const signOut = async () => {
     setBusy(true);
     const takenOver = await endSession();
-    window.location.replace(takenOver ? "/" : "/login");
+    window.location.replace(
+      takenOver ? (previewing ? "/x-dashboard" : "/") : "/login",
+    );
   };
 
   const signOutAll = async () => {
@@ -111,7 +113,9 @@ export function AccountMenu() {
     window.location.replace("/login");
   };
 
-  const others = (accounts ?? []).filter((a) => !a.active);
+  // MITP-1070: a preview only offers its own way out (the banner and the menu entry)
+  const previewing = Boolean(me?.impersonated_by);
+  const others = previewing ? [] : (accounts ?? []).filter((a) => !a.active);
   const label = me ? `Account: ${me.name}` : "Account";
 
   return (
@@ -212,13 +216,15 @@ export function AccountMenu() {
           )}
 
           <div className="p-2">
-            <a
-              href={addAccountUrl()}
-              className="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-surface-muted"
-            >
-              <UserPlus className="h-4 w-4 text-muted" aria-hidden />
-              Add another account
-            </a>
+            {!previewing && (
+              <a
+                href={addAccountUrl()}
+                className="flex items-center gap-3 rounded-md px-2 py-2 hover:bg-surface-muted"
+              >
+                <UserPlus className="h-4 w-4 text-muted" aria-hidden />
+                Add another account
+              </a>
+            )}
             <button
               type="button"
               disabled={busy}
@@ -226,7 +232,7 @@ export function AccountMenu() {
               className="flex w-full items-center gap-3 rounded-md px-2 py-2 text-left hover:bg-surface-muted disabled:opacity-60"
             >
               <LogOut className="h-4 w-4 text-muted" aria-hidden />
-              Sign out
+              {previewing ? "Exit preview" : "Sign out"}
             </button>
             {others.length > 0 && (
               <button

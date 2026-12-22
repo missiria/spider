@@ -19,6 +19,8 @@ export interface TokenClaims {
   email: string;
   /** seconds since epoch, 0 when absent */
   exp: number;
+  /** set on a preview token: id of the super admin viewing this account (MITP-1070) */
+  imp?: number;
 }
 
 /**
@@ -35,6 +37,7 @@ export function readClaims(token: string): TokenClaims | null {
       sub?: unknown;
       email?: unknown;
       exp?: unknown;
+      imp?: unknown;
     };
     const id = Number(data.sub);
     if (!Number.isInteger(id) || id <= 0 || typeof data.email !== "string") {
@@ -44,20 +47,24 @@ export function readClaims(token: string): TokenClaims | null {
       id,
       email: data.email.toLowerCase(),
       exp: typeof data.exp === "number" ? data.exp : 0,
+      ...(typeof data.imp === "number" ? { imp: data.imp } : {}),
     };
   } catch {
     return null;
   }
 }
 
-/** Tokens of the accounts cookie; anything unreadable is dropped. One entry per account. */
+/**
+ * Tokens of the accounts cookie; anything unreadable is dropped. One entry per account.
+ * A preview token is never one of them: nobody signed in to that account here (MITP-1070).
+ */
 export function parseAccounts(raw: string | undefined | null): string[] {
   if (!raw) return [];
   const seen = new Set<number>();
   const out: string[] = [];
   for (const token of raw.split("|")) {
     const claims = readClaims(token);
-    if (!claims || seen.has(claims.id)) continue;
+    if (!claims || claims.imp || seen.has(claims.id)) continue;
     seen.add(claims.id);
     out.push(token);
   }

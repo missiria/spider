@@ -4,6 +4,7 @@ import type { NextRequest } from "next/server";
 import { rejectCrossSite } from "@/lib/authProxy";
 import {
   activeAccountId,
+  activePreview,
   endToken,
   gravatarHash,
   profileOf,
@@ -82,6 +83,8 @@ export async function POST(req: NextRequest) {
       { status: 401 },
     );
   }
+  const preview = activePreview(req);
+  if (preview) await endToken(req, preview);
   const res = NextResponse.json({ ok: true, account: profile });
   writeActive(req, res, token);
   return res;
@@ -109,7 +112,12 @@ export async function DELETE(req: NextRequest) {
     return res;
   }
 
-  await Promise.all(accounts.map((token) => endToken(req, token)));
+  const preview = activePreview(req);
+  await Promise.all(
+    [...accounts, ...(preview ? [preview] : [])].map((token) =>
+      endToken(req, token),
+    ),
+  );
   const res = NextResponse.json({ ok: true });
   writeActive(req, res, null);
   writeAccounts(req, res, []);

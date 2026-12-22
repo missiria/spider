@@ -31,7 +31,7 @@ Constraints kept from ADR-0003, ADR-0007 and MISS-0199:
 among the stored tokens, asks the API `GET /auth/me` with that token, and only when the API
 accepts it writes it into `spider_session`. The API has no "become user X" endpoint: an
 account can only be switched to if it completed its own sign-in on this browser and its
-session is still valid.
+session is still valid. (Exception since ADR-0013: a super admin's read-only preview.)
 
 **Routes (Next, same-origin checked like the login route):**
 

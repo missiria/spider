@@ -21,7 +21,8 @@ export class SuperAdminGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const user = context.switchToHttp().getRequest<{ user?: AuthUser }>().user;
-    if (!user || user.role !== 'admin') {
+    // a preview acts as the client, never as the super admin behind it (MITP-1070)
+    if (!user || user.role !== 'admin' || user.impersonatedBy) {
       throw new ForbiddenException('Super admin only');
     }
     const ws = await this.workspaces.current();

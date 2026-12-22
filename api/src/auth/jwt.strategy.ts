@@ -20,6 +20,9 @@ export interface JwtPayload {
   ver: number;
   /** user_sessions.id (MISS-0199); absent on tokens issued before sessions existed */
   jti?: string;
+  /** MITP-1070: id and token_version of the super admin previewing this account */
+  imp?: number;
+  impv?: number;
 }
 
 export interface AuthUser {
@@ -29,6 +32,8 @@ export interface AuthUser {
   workspaceId: number;
   /** the sign-in this request belongs to, when the token carries one */
   sessionId?: string;
+  /** set during a read-only preview: the super admin behind this request (MITP-1070) */
+  impersonatedBy?: { id: number; email: string };
 }
 
 export const SESSION_COOKIE = 'spider_session';
@@ -89,6 +94,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     ) {
       throw new UnauthorizedException('Session ended, sign in again');
     }
+    const impersonatedBy =
+      payload.imp === undefined ? null : await this.previewer(payload);
     const workspaceId = await this.workspaces.workspaceIdFor(user.id);
     if (workspaceId === null) {
       throw new ForbiddenException('No workspace for this account');
@@ -99,9 +106,25 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
       role: user.role,
       workspaceId,
       ...(payload.jti ? { sessionId: payload.jti } : {}),
+      ...(impersonatedBy ? { impersonatedBy } : {}),
     };
     const store = requestContext.getStore();
     if (store) store.user = authUser;
     return authUser;
+  }
+
+  /** A preview lives only while the super admin who opened it still is one, not revoked. */
+  private async previewer(payload: JwtPayload) {
+    const admin = await this.users.findById(Number(payload.imp));
+    if (
+      !admin ||
+      !admin.is_active ||
+      admin.approval_status !== 'approved' ||
+      payload.impv !== admin.token_version ||
+      !(await this.workspaces.isSuperAdmin(admin))
+    ) {
+      throw new UnauthorizedException('Preview is no longer valid');
+    }
+    return { id: admin.id, email: admin.email };
   }
 }

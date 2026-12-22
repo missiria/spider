@@ -11,7 +11,9 @@ import {
 } from "@/lib/session";
 import { API_URL, clientIpHeaders, rejectCrossSite } from "@/lib/authProxy";
 import {
+  activePreview,
   endToken,
+  previewOperatorToken,
   profileOf,
   storedAccounts,
   writeAccounts,
@@ -98,6 +100,9 @@ export async function POST(req: NextRequest) {
   );
   if (replaced && replaced !== data.token) await endToken(req, replaced);
 
+  const preview = activePreview(req);
+  if (preview) await endToken(req, preview);
+
   const res = NextResponse.json({ ok: true, user: data.user ?? null });
   writeActive(req, res, data.token);
   writeAccounts(req, res, next);
@@ -119,6 +124,16 @@ export async function DELETE(req: NextRequest) {
   if (blocked) return blocked;
   const token = req.cookies.get(SESSION_COOKIE)?.value;
   const accounts = storedAccounts(req);
+
+  // MITP-1070: leaving a preview, by hand or because it ran out, goes back to the super admin
+  const preview = activePreview(req);
+  if (preview) {
+    await endToken(req, preview);
+    const operator = previewOperatorToken(req);
+    const res = NextResponse.json({ ok: true, next: operator !== null });
+    writeActive(req, res, operator);
+    return res;
+  }
 
   if (req.nextUrl.searchParams.get("expired") === "1") {
     const res = NextResponse.json({ ok: true, next: false });
