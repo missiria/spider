@@ -8,15 +8,17 @@ import { Modal } from "@/components/Modal";
 import { TransferChip } from "@/components/TransferChip";
 import { Button, Card, EmptyState, ErrorBox, Spinner } from "@/components/ui";
 import {
+  acceptIncomingTransfer,
   cancelTransfer,
   errorMessage,
   getMe,
   getTransferEvents,
   getTransfers,
+  previewIncomingTransfer,
   resendTransfer,
 } from "@/lib/api";
-import { chipFor, formatWhen } from "@/lib/transfers";
-import type { Transfer, TransferEvent } from "@/lib/types";
+import { PROBLEM_TEXT, chipFor, formatWhen } from "@/lib/transfers";
+import type { Transfer, TransferEvent, TransferPreview } from "@/lib/types";
 
 type Direction = "outgoing" | "incoming";
 
@@ -42,6 +44,11 @@ export default function TransfersPage() {
   const [history, setHistory] = useState<{
     transfer: Transfer;
     events: TransferEvent[] | null;
+  } | null>(null);
+  const [review, setReview] = useState<{
+    transfer: Transfer;
+    preview: TransferPreview | null;
+    error: string | null;
   } | null>(null);
 
   const load = useCallback(async (d: Direction) => {
@@ -105,6 +112,37 @@ export default function TransfersPage() {
     }
   };
 
+  const openReview = async (t: Transfer) => {
+    setReview({ transfer: t, preview: null, error: null });
+    try {
+      const preview = await previewIncomingTransfer(t.id);
+      setReview({ transfer: t, preview, error: null });
+    } catch (err) {
+      setReview({ transfer: t, preview: null, error: errorMessage(err) });
+    }
+  };
+
+  const acceptInSpider = async () => {
+    if (!review || review.preview?.state !== "ready") return;
+    const t = review.transfer;
+    setBusyId(t.id);
+    setReview({ ...review, error: null });
+    try {
+      await acceptIncomingTransfer(t.id);
+      setReview(null);
+      toast.success(`${t.display_name} is now in your Properties.`);
+      await load("incoming");
+    } catch (err) {
+      setReview((current) =>
+        current?.transfer.id === t.id
+          ? { ...current, error: errorMessage(err) }
+          : current,
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const onTabKey = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
       e.preventDefault();
@@ -121,6 +159,11 @@ export default function TransfersPage() {
 
   const actions = (t: Transfer) => (
     <div className="flex flex-wrap gap-2">
+      {t.direction === "incoming" && t.status === "pending" && isAdmin && (
+        <Button variant="primary" onClick={() => void openReview(t)}>
+          Review and accept
+        </Button>
+      )}
       {t.direction === "outgoing" && t.status === "pending" && isAdmin && (
         <>
           <Button
@@ -214,7 +257,7 @@ export default function TransfersPage() {
           >
             {tab === "outgoing"
               ? "Open a property and choose Transfer to hand it to a buyer."
-              : "When someone transfers a property to your email address, it shows up here. Accept it from the link in the invitation email."}
+              : "When someone transfers a property to your account, it shows up here for review and acceptance."}
           </EmptyState>
         )}
         {items && items.length > 0 && (
@@ -243,11 +286,6 @@ export default function TransfersPage() {
                           : `Expires ${formatWhen(t.expires_at)}`}
                       </span>
                     </div>
-                    {t.direction === "incoming" && t.status === "pending" && (
-                      <p className="text-xs text-muted">
-                        Accept from the link in the invitation email.
-                      </p>
-                    )}
                     {actions(t)}
                   </Card>
                 </li>
@@ -292,12 +330,6 @@ export default function TransfersPage() {
                       </td>
                       <td className="px-4 py-3">
                         <TransferChip chip={chipFor(t)} />
-                        {t.direction === "incoming" &&
-                          t.status === "pending" && (
-                            <div className="mt-1 text-xs text-muted">
-                              Accept from the email link
-                            </div>
-                          )}
                       </td>
                       <td className="px-4 py-3">{actions(t)}</td>
                     </tr>
@@ -308,6 +340,75 @@ export default function TransfersPage() {
           </>
         )}
       </div>
+
+      {review && (
+        <Modal
+          title={`Receive ${review.transfer.display_name}`}
+          description={review.transfer.site_url}
+          onClose={() => setReview(null)}
+          busy={busyId === review.transfer.id}
+          footer={
+            <>
+              <Button
+                variant="secondary"
+                disabled={busyId === review.transfer.id}
+                onClick={() => setReview(null)}
+              >
+                Keep pending
+              </Button>
+              {review.preview?.state === "ready" && (
+                <Button
+                  data-autofocus
+                  disabled={busyId === review.transfer.id}
+                  onClick={() => void acceptInSpider()}
+                >
+                  {busyId === review.transfer.id
+                    ? "Accepting…"
+                    : "Accept transfer"}
+                </Button>
+              )}
+            </>
+          }
+        >
+          {review.preview === null && !review.error ? (
+            <Spinner label="Checking this transfer…" />
+          ) : review.preview ? (
+            <div className="space-y-4 text-sm">
+              <p>
+                <span className="text-muted">From:</span>{" "}
+                {[
+                  review.preview.transfer.sender_name,
+                  review.preview.transfer.sender_workspace,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </p>
+              <p>
+                <span className="text-muted">To workspace:</span>{" "}
+                {review.preview.destination_workspace ?? "—"}
+              </p>
+              {review.preview.state === "ready" ? (
+                <p>
+                  Accepting moves this property and its Spider history to your
+                  workspace. The sender will lose access in Spider.
+                </p>
+              ) : (
+                <ErrorBox
+                  message={
+                    review.preview.state in PROBLEM_TEXT
+                      ? PROBLEM_TEXT[
+                          review.preview.state as keyof typeof PROBLEM_TEXT
+                        ].body
+                      : "This transfer has already been completed."
+                  }
+                />
+              )}
+              <p className="text-muted">{review.preview.google_note}</p>
+            </div>
+          ) : null}
+          {review.error && <ErrorBox message={review.error} />}
+        </Modal>
+      )}
 
       {history && (
         <Modal

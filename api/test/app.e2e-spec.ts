@@ -3563,6 +3563,34 @@ describe('Spider API (e2e)', () => {
       (await http.get('/transfers?direction=incoming').set(asO).expect(200))
         .body.items,
     ).toEqual([]);
+    // The invited recipient can review pending activity and ownership before acceptance.
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/events`)
+      .set(asB)
+      .expect(200);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/events`)
+      .set(asO)
+      .expect(404);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/preview`)
+      .expect(401);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/preview`)
+      .set(asO)
+      .expect(404);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/preview`)
+      .set(asSm)
+      .expect(403);
+    expect(
+      (
+        await http
+          .get(`/transfers/${invited.body.transfer.id}/preview`)
+          .set(asB)
+          .expect(200)
+      ).body,
+    ).toMatchObject({ state: 'ready', destination_workspace: 'Buyer Co' });
 
     // resend replaces the code: the first one dies
     mails.length = 0;
@@ -3869,6 +3897,54 @@ describe('Spider API (e2e)', () => {
     await http
       .post(`/properties/${other.id}/transfer/lock`)
       .set(asS)
+      .expect(200);
+    // In-app acceptance uses the same locked ownership move without an email code.
+    limiter.storage.clear();
+    limiter.hitExpirations?.clear();
+    const inAppProperty = (
+      await http
+        .post('/properties')
+        .set(asS)
+        .send({ siteUrl: 'www.in-app-transfer.com' })
+        .expect(201)
+    ).body.property;
+    await http
+      .post(`/properties/${inAppProperty.id}/transfer/unlock`)
+      .set(asS)
+      .expect(200);
+    const inAppTransfer = (
+      await http
+        .post(`/properties/${inAppProperty.id}/transfer/invite`)
+        .set(asS)
+        .send({
+          email: 't-buyer@example.com',
+          email_confirm: 't-buyer@example.com',
+        })
+        .expect(201)
+    ).body.transfer;
+    await http.post(`/transfers/${inAppTransfer.id}/accept`).expect(401);
+    await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asSm)
+      .expect(403);
+    await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asO)
+      .expect(404);
+    await http.get(`/properties/${inAppProperty.id}`).set(asB).expect(404);
+    const inAppAccepted = await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asB)
+      .expect(200);
+    expect(inAppAccepted.body).toMatchObject({
+      status: 'completed',
+      property_id: inAppProperty.id,
+    });
+    await http.get(`/properties/${inAppProperty.id}`).set(asB).expect(200);
+    await http.get(`/properties/${inAppProperty.id}`).set(asS).expect(404);
+    await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asB)
       .expect(200);
   });
 

@@ -124,8 +124,8 @@ export interface TransferView {
  * Ownership is `properties.workspace_id` and nothing else, and every request re-reads the
  * caller's workspace from the database, so moving that column (with the per-workspace copies
  * below) is what hands the property over and what cuts off the seller. The seller keeps the
- * property until a signed-in recipient whose verified address is the invited one presents the
- * live code; every condition is re-checked under row locks at that moment.
+ * property until a signed-in recipient whose approved address is the invited one accepts
+ * in Spider or presents the live email code; every condition is re-checked under row locks.
  *
  * Google: Spider reads Search Console through one shared service account (ADR-0002); there is
  * no seller OAuth credential to strip or to hand over. Access is re-checked after the move.
@@ -357,13 +357,17 @@ export class TransfersService {
     return this.views(rows, 'incoming');
   }
 
-  /** Audit trail of one transfer, for the sending or the receiving workspace only. */
-  async history(transferId: number) {
+  /** Audit trail for the source, destination, or invited recipient. */
+  async history(transferId: number, actor: AuthUser) {
     const wsId = this.workspaces.currentId();
     const t = await this.transfers.findOne({ where: { id: transferId } });
+    const me = await this.users.findOne({ where: { id: actor.userId } });
+    const invited = t?.recipient_email === normalizeEmail(me?.email ?? '');
     if (
       !t ||
-      (t.source_workspace_id !== wsId && t.destination_workspace_id !== wsId)
+      (t.source_workspace_id !== wsId &&
+        t.destination_workspace_id !== wsId &&
+        !invited)
     ) {
       throw new NotFoundException('Transfer not found');
     }
@@ -424,6 +428,28 @@ export class TransfersService {
         },
       );
     }
+    return this.previewForRecipient(transfer, me);
+  }
+
+  /** The invitation is already in this user's inbox; no mail code is needed to review it. */
+  async previewById(transferId: number, actor: AuthUser) {
+    const transfer = await this.transfers.findOne({
+      where: { id: transferId },
+    });
+    const me = await this.users.findOne({ where: { id: actor.userId } });
+    if (
+      !transfer ||
+      !me ||
+      !me.is_active ||
+      me.approval_status !== 'approved' ||
+      normalizeEmail(me.email) !== transfer.recipient_email
+    ) {
+      throw new NotFoundException('Transfer not found');
+    }
+    return this.previewForRecipient(transfer, me);
+  }
+
+  private async previewForRecipient(transfer: PropertyTransfer, me: User) {
     const [view] = await this.views([transfer], 'incoming');
     let state: 'ready' | TransferProblem | 'completed' = 'ready';
     if (transfer.status === 'completed') {
@@ -456,10 +482,20 @@ export class TransfersService {
    * on the transfer row lock, so the property moves exactly once.
    */
   async accept(code: string, actor: AuthUser) {
-    const hash = hashTransferCode(code);
+    return this.acceptWithLookup({ hash: hashTransferCode(code) }, actor);
+  }
+
+  async acceptById(transferId: number, actor: AuthUser) {
+    return this.acceptWithLookup({ id: transferId }, actor);
+  }
+
+  private async acceptWithLookup(
+    lookup: { hash?: string; id?: number },
+    actor: AuthUser,
+  ) {
     try {
       const result = await this.ds.transaction((m) =>
-        this.acceptInTx(m, hash, actor),
+        this.acceptInTx(m, lookup, actor),
       );
       if (result.alreadyDone) return result.response;
       this.logger.log(
@@ -517,12 +553,19 @@ export class TransfersService {
 
   // ---- internals -------------------------------------------------------------------
 
-  private async acceptInTx(m: EntityManager, hash: string, actor: AuthUser) {
+  private async acceptInTx(
+    m: EntityManager,
+    lookup: { hash?: string; id?: number },
+    actor: AuthUser,
+  ) {
     const [t] = (await m.query(
-      'SELECT * FROM property_transfers WHERE code_hash = ? FOR UPDATE',
-      [hash],
+      lookup.id != null
+        ? 'SELECT * FROM property_transfers WHERE id = ? FOR UPDATE'
+        : 'SELECT * FROM property_transfers WHERE code_hash = ? FOR UPDATE',
+      [lookup.id ?? lookup.hash],
     )) as TransferRow[];
     if (!t) {
+      if (lookup.id != null) throw new NotFoundException('Transfer not found');
       throw new Rejection(
         null,
         null,
@@ -544,6 +587,7 @@ export class TransfersService {
       );
     }
     if (normalizeEmail(me.email) !== t.recipient_email) {
+      if (lookup.id != null) throw new NotFoundException('Transfer not found');
       throw reject(
         'wrong_account',
         refuse(

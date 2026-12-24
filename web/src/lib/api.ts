@@ -890,6 +890,16 @@ export const getTransferEvents = (id: number) =>
     .get<{ items: TransferEvent[] }>(`/transfers/${id}/events`)
     .then((r) => r.data.items);
 
+export const previewIncomingTransfer = (id: number) =>
+  api.get<TransferPreview>(`/transfers/${id}/preview`).then((r) => r.data);
+
+export const acceptIncomingTransfer = (id: number) =>
+  api
+    .post<{ status: "completed"; property_id: number; transfer_id: number }>(
+      `/transfers/${id}/accept`,
+    )
+    .then((r) => r.data);
+
 export const previewTransfer = (code: string) =>
   api.post<TransferPreview>("/transfers/preview", { code }).then((r) => r.data);
 
