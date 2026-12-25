@@ -195,9 +195,9 @@ function Details({
         </p>
       )}
       <div>
-        <h4 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
+        <h3 className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
           Queries with the largest click change
-        </h4>
+        </h3>
         {!queries || (!queries.data && !queries.error) ? (
           <div className="py-2 text-xs text-muted" role="status">
             Loading queries from Search Console…
