@@ -127,8 +127,9 @@ export interface TransferView {
  * property until a signed-in recipient whose approved address is the invited one accepts
  * in Spider or presents the live email code; every condition is re-checked under row locks.
  *
- * Google: Spider reads Search Console through one shared service account (ADR-0002); there is
- * no seller OAuth credential to strip or to hand over. Access is re-checked after the move.
+ * Google: a property read through the seller's own Google connection (ADR-0014) is detached from
+ * it by the move, so the seller's access is never handed over. Access is re-checked afterwards
+ * with the shared service account (ADR-0002).
  */
 @Injectable()
 export class TransfersService {
@@ -675,8 +676,10 @@ export class TransfersService {
     }
 
     // ---- the move -----------------------------------------------------------
+    // the seller's Google connection never moves with it (MISS-0090): access is re-checked
+    // with the service account, or the new owner connects their own Google account
     await m.query(
-      'UPDATE properties SET workspace_id = ?, transfer_unlocked_at = NULL WHERE id = ?',
+      'UPDATE properties SET workspace_id = ?, transfer_unlocked_at = NULL, google_connection_id = NULL WHERE id = ?',
       [dest, p.id],
     );
     // findings follow the property; assignees were people of the old account

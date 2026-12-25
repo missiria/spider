@@ -439,7 +439,7 @@ export class OpportunitiesService {
     if (cfg.cannibalization.enabled) {
       try {
         const res = await this.gsc.queryAll(
-          property.site_url,
+          property,
           period.start,
           period.end,
           ['query', 'page'],

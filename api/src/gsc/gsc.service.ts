@@ -3,11 +3,32 @@ import { ConfigService } from '@nestjs/config';
 import { google, searchconsole_v1 } from 'googleapis';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { GoogleConnectionsService } from '../google/google-connections.service';
+import { GSC_SCOPE } from '../google/google-oauth.client';
 
 export interface GscSite {
   siteUrl: string;
   permissionLevel: string;
 }
+
+/**
+ * Whose access reads the data: the Google connection named here, or the shared service
+ * account when `google_connection_id` is null (ADR-0014).
+ */
+export interface GscAccess {
+  google_connection_id: number | null;
+  workspace_id: number;
+}
+
+/** A property with the access that reads it; a Property entity fits. */
+export interface GscTarget extends GscAccess {
+  site_url: string;
+}
+
+const SERVICE_ACCOUNT: GscAccess = {
+  google_connection_id: null,
+  workspace_id: 0,
+};
 
 export interface GscRow {
   keys: string[];
@@ -65,7 +86,8 @@ export const GSC_ROW_LIMIT = 25000;
 const MAX_PAGES = 20;
 
 /**
- * Thin wrapper over the Search Console API (service-account auth, ADR-0002).
+ * Thin wrapper over the Search Console API: service account (ADR-0002) or the Google
+ * connection of the property (ADR-0014).
  * GSC_MOCK=1 serves recorded fixtures from fixtures/gsc so the app and tests run
  * without credentials.
  */
@@ -80,7 +102,10 @@ export class GscService {
   private readonly paceMs: number;
   private lastCallAt = 0;
 
-  constructor(private readonly config: ConfigService) {
+  constructor(
+    private readonly config: ConfigService,
+    private readonly google: GoogleConnectionsService,
+  ) {
     this.mock = (config.get<string>('GSC_MOCK') ?? '0') === '1';
     this.paceMs = Number.parseInt(
       config.get<string>('GSC_PACE_MS') ?? '120',
@@ -111,12 +136,15 @@ export class GscService {
     return this.serviceAccountEmail;
   }
 
-  async listSites(): Promise<GscSite[]> {
+  async listSites(access: GscAccess = SERVICE_ACCOUNT): Promise<GscSite[]> {
     if (this.mock) {
-      const data = this.readFixture<{ siteEntry?: GscSite[] }>('sites.json');
+      const account = (await this.mockAccess(access))?.split(':')[1];
+      const data = this.readFixture<{ siteEntry?: GscSite[] }>(
+        account ? `accounts/${account}.json` : 'sites.json',
+      );
       return data?.siteEntry ?? [];
     }
-    const res = await this.withRetry(() => this.api().sites.list());
+    const res = await this.call(access, (api) => api.sites.list());
     return (res.data.siteEntry ?? []).map((e) => ({
       siteUrl: e.siteUrl ?? '',
       permissionLevel: e.permissionLevel ?? '',
@@ -125,14 +153,16 @@ export class GscService {
 
   /** Single page (≤ 25k rows). */
   async query(
-    siteUrl: string,
+    target: GscTarget,
     startDate: string,
     endDate: string,
     dimensions: GscDimension[],
     rowLimit = GSC_ROW_LIMIT,
     startRow = 0,
   ): Promise<GscRow[]> {
+    const siteUrl = target.site_url;
     if (this.mock) {
+      await this.mockAccess(target);
       return this.mockQuery(
         siteUrl,
         startDate,
@@ -143,8 +173,8 @@ export class GscService {
       );
     }
     await this.pace();
-    const res = await this.withRetry(() =>
-      this.api().searchanalytics.query({
+    const res = await this.call(target, (api) =>
+      api.searchanalytics.query({
         siteUrl,
         requestBody: {
           startDate,
@@ -167,7 +197,7 @@ export class GscService {
 
   /** All pages for a request, following startRow until a short page or the safety cap. */
   async queryAll(
-    siteUrl: string,
+    target: GscTarget,
     startDate: string,
     endDate: string,
     dimensions: GscDimension[],
@@ -177,7 +207,7 @@ export class GscService {
     let startRow = 0;
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const batch = await this.query(
-        siteUrl,
+        target,
         startDate,
         endDate,
         dimensions,
@@ -199,13 +229,14 @@ export class GscService {
    * call per day. Returns rows keyed [date, appearance].
    */
   async querySearchAppearanceByDay(
-    siteUrl: string,
+    target: GscTarget,
     startDate: string,
     endDate: string,
   ): Promise<GscPagedResult> {
     if (this.mock) {
+      await this.mockAccess(target);
       const rows = this.mockQuery(
-        siteUrl,
+        target.site_url,
         startDate,
         endDate,
         ['searchAppearance'],
@@ -217,7 +248,7 @@ export class GscService {
     const rows: GscRow[] = [];
     let calls = 0;
     for (let d = startDate; d <= endDate; d = nextDay(d)) {
-      const batch = await this.query(siteUrl, d, d, ['searchAppearance'], 100);
+      const batch = await this.query(target, d, d, ['searchAppearance'], 100);
       calls += 1;
       for (const r of batch) {
         rows.push({ ...r, keys: [d, ...r.keys] });
@@ -229,16 +260,18 @@ export class GscService {
   // ---- Page indexing (MITP-0833) -----------------------------------------
 
   /** Sitemaps the property submitted, as the Sitemaps API reports them. */
-  async listSitemaps(siteUrl: string): Promise<GscSitemapInfo[]> {
+  async listSitemaps(target: GscTarget): Promise<GscSitemapInfo[]> {
+    const siteUrl = target.site_url;
     if (this.mock) {
+      await this.mockAccess(target);
       const data = this.readFixture<{ sitemap?: GscSitemapInfo[] }>(
         `sitemaps/${GscService.fixtureHost(siteUrl)}.json`,
       );
       return data?.sitemap ?? [];
     }
     await this.pace();
-    const res = await this.withRetry(() =>
-      this.api().sitemaps.list({ siteUrl }),
+    const res = await this.call(target, (api) =>
+      api.sitemaps.list({ siteUrl }),
     );
     return (res.data.sitemap ?? []) as GscSitemapInfo[];
   }
@@ -248,10 +281,12 @@ export class GscService {
    * on 429 here (the caller stops the batch and records quota); 5xx are retried.
    */
   async inspectUrl(
-    siteUrl: string,
+    target: GscTarget,
     inspectionUrl: string,
   ): Promise<GscInspectionResult> {
+    const siteUrl = target.site_url;
     if (this.mock) {
+      await this.mockAccess(target);
       const data = this.readFixture<Record<string, GscInspectionResult>>(
         `inspect/${GscService.fixtureHost(siteUrl)}.json`,
       );
@@ -267,9 +302,10 @@ export class GscService {
       };
     }
     await this.pace();
-    const res = await this.withRetry(
-      () =>
-        this.api().urlInspection.index.inspect({
+    const res = await this.call(
+      target,
+      (api) =>
+        api.urlInspection.index.inspect({
           requestBody: { inspectionUrl, siteUrl, languageCode: 'en-US' },
         }),
       2,
@@ -279,7 +315,48 @@ export class GscService {
 
   // ---- real client -------------------------------------------------------
 
-  private api(): searchconsole_v1.Searchconsole {
+  /** Runs one API call with the target's access; an expired token is renewed once. */
+  private async call<T>(
+    access: GscAccess,
+    fn: (api: searchconsole_v1.Searchconsole) => Promise<T>,
+    attempts?: number,
+  ): Promise<T> {
+    const id = access.google_connection_id;
+    if (id === null) {
+      return this.withRetry(() => fn(this.serviceAccountApi()), attempts);
+    }
+    const run = async () =>
+      fn(
+        this.connectionApi(
+          await this.google.accessToken(id, access.workspace_id),
+        ),
+      );
+    try {
+      return await this.withRetry(run, attempts);
+    } catch (err) {
+      if (statusOf(err) !== 401) throw err;
+      this.google.forgetAccessToken(id);
+      return this.withRetry(run, attempts);
+    }
+  }
+
+  /** Fixtures need no token, but a lost connection must fail here as it does with Google. */
+  private async mockAccess(access: GscAccess): Promise<string | null> {
+    return access.google_connection_id === null
+      ? null
+      : this.google.accessToken(
+          access.google_connection_id,
+          access.workspace_id,
+        );
+  }
+
+  private connectionApi(token: string): searchconsole_v1.Searchconsole {
+    const auth = new google.auth.OAuth2();
+    auth.setCredentials({ access_token: token });
+    return google.searchconsole({ version: 'v1', auth });
+  }
+
+  private serviceAccountApi(): searchconsole_v1.Searchconsole {
     if (this.client) {
       return this.client;
     }
@@ -287,7 +364,7 @@ export class GscService {
     const auth = new google.auth.JWT({
       email: creds.client_email,
       key: creds.private_key,
-      scopes: ['https://www.googleapis.com/auth/webmasters.readonly'],
+      scopes: [GSC_SCOPE],
     });
     this.client = google.searchconsole({ version: 'v1', auth });
     return this.client;
@@ -331,9 +408,7 @@ export class GscService {
         return await fn();
       } catch (err) {
         lastError = err;
-        const status =
-          (err as { code?: number; response?: { status?: number } }).code ??
-          (err as { response?: { status?: number } }).response?.status;
+        const status = statusOf(err);
         const retryable =
           status === 429 || (typeof status === 'number' && status >= 500);
         if (!retryable || i === attempts - 1) {
@@ -410,6 +485,11 @@ export class GscService {
       : rows;
     return filtered.slice(startRow, startRow + rowLimit);
   }
+}
+
+function statusOf(err: unknown): number | string | undefined {
+  const e = err as { code?: number | string; response?: { status?: number } };
+  return e.code ?? e.response?.status;
 }
 
 function nextDay(iso: string): string {

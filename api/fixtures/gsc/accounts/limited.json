@@ -1,0 +1,13 @@
+{
+  "siteEntry": [
+    { "siteUrl": "https://www.puntomira.com/", "permissionLevel": "siteOwner" },
+    {
+      "siteUrl": "https://www.example.org/blog/",
+      "permissionLevel": "siteFullUser"
+    },
+    {
+      "siteUrl": "https://unverified.example.org/",
+      "permissionLevel": "siteUnverifiedUser"
+    }
+  ]
+}

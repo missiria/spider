@@ -12,6 +12,7 @@ import { ClientIpThrottlerGuard } from './auth/client-ip.throttler.guard';
 import { PreviewReadOnlyGuard } from './auth/preview-read-only.guard';
 import { RolesGuard } from './auth/roles.guard';
 import { DefaultAdminSeeder } from './bootstrap/default-admin.seeder';
+import { GoogleModule } from './google/google.module';
 import { GscModule } from './gsc/gsc.module';
 import { HealthController } from './health/health.controller';
 import { Property } from './properties/entities/property.entity';
@@ -61,6 +62,7 @@ import { WorkspacesModule } from './workspaces/workspaces.module';
     AuthModule,
     WorkspacesModule,
     GscModule,
+    GoogleModule,
     PropertiesModule,
     SyncModule,
     OverviewModule,

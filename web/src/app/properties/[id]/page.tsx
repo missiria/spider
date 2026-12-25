@@ -886,8 +886,9 @@ function PropertyView({ id }: { id: number }) {
       )}
       {p.status === "revoked" && (
         <Card className="mt-4 border-danger/30 bg-danger-soft p-4 text-sm">
-          The service account no longer sees this property. Stored data is kept;
-          re-share it in Search Console to resume the sync.
+          {p.google_connection_id === null
+            ? "The service account no longer sees this property. Stored data is kept; re-share it in Search Console to resume the sync."
+            : "The Google account that reads this property no longer has access. Stored data is kept; whoever connected it can connect Google again in Settings."}
         </Card>
       )}
       {p.last_error &&

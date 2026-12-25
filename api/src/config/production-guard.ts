@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { parseTokenKey } from '../google/token-cipher';
 
 const PLACEHOLDERS = [
   '',
@@ -38,6 +39,28 @@ export function assertProductionConfig(
     problems.push(
       'INTERNAL_PROXY_SECRET must be a random string of at least 16 characters',
     );
+  }
+  // Google sign-in is optional, but half a configuration is a mistake (MISS-0090)
+  if (
+    env.GOOGLE_CLIENT_ID ||
+    env.GOOGLE_CLIENT_SECRET ||
+    env.GOOGLE_TOKEN_KEY
+  ) {
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) {
+      problems.push(
+        'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be set together',
+      );
+    }
+    if (!parseTokenKey(env.GOOGLE_TOKEN_KEY)) {
+      problems.push(
+        'GOOGLE_TOKEN_KEY must be 32 random bytes in base64 (openssl rand -base64 32)',
+      );
+    }
+    if (!/^https:\/\//.test(env.APP_PUBLIC_URL ?? '')) {
+      problems.push(
+        'APP_PUBLIC_URL must be the https address Google redirects back to',
+      );
+    }
   }
   if (!(env.CORS_ORIGINS ?? '').trim()) {
     problems.push('CORS_ORIGINS must list the web origin(s)');

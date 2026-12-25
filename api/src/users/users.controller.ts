@@ -19,6 +19,7 @@ import {
 } from 'class-validator';
 import { AuthUser } from '../auth/jwt.strategy';
 import { Roles } from '../auth/roles.guard';
+import { GoogleConnectionsService } from '../google/google-connections.service';
 import { PRESENCE_TIMEOUT_MS, SessionsService } from './sessions.service';
 import { UsersService } from './users.service';
 
@@ -41,6 +42,7 @@ export class UsersController {
   constructor(
     private readonly users: UsersService,
     private readonly sessions: SessionsService,
+    private readonly google: GoogleConnectionsService,
   ) {}
 
   /**
@@ -79,6 +81,11 @@ export class UsersController {
     @Req() req: { user: AuthUser },
   ) {
     await this.users.deactivate(id, req.user.userId);
+    // someone who left must not keep feeding their Google data in (MISS-0090)
+    await this.google.disconnect(
+      { userId: id, workspaceId: req.user.workspaceId },
+      req.user.userId,
+    );
   }
 
   /** Sign a member out everywhere (lost device, shared password): old tokens become 401. */

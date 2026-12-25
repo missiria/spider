@@ -70,6 +70,10 @@ export class Property {
   @Column({ type: 'text', nullable: true })
   coverage: string | null;
 
+  /** MISS-0090: the Google connection that reads it; null = the shared service account */
+  @Column({ type: 'int', nullable: true })
+  google_connection_id: number | null;
+
   /** MISS-0204: set while the owner allows an ownership transfer; null = locked (normal) */
   @Column({ type: 'datetime', nullable: true })
   transfer_unlocked_at: Date | null;
