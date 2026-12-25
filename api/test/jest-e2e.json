@@ -3,8 +3,25 @@
   "rootDir": ".",
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
-  "transform": { "^.+\\.(t|j)s$": "ts-jest" },
-  "moduleNameMapper": { "^src/(.*)$": "<rootDir>/../src/$1" },
+  "transform": {
+    "^.+/node_modules/(parse5|entities)/.+\\.js$": [
+      "ts-jest",
+      {
+        "tsconfig": {
+          "allowJs": true,
+          "module": "commonjs",
+          "target": "ES2021"
+        },
+        "isolatedModules": true,
+        "diagnostics": false
+      }
+    ],
+    "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "moduleNameMapper": {
+    "^src/(.*)$": "<rootDir>/../src/$1"
+  },
   "testTimeout": 120000,
-  "maxWorkers": 1
+  "maxWorkers": 1,
+  "transformIgnorePatterns": ["/node_modules/(?!(parse5|entities)/)"]
 }

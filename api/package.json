@@ -44,7 +44,7 @@
     "googleapis": "^144.0.0",
     "mysql2": "^3.14.5",
     "nodemailer": "^10.6.7",
-    "parse5": "^7.3.0",
+    "parse5": "^8.1.1",
     "passport": "^0.7.0",
     "passport-jwt": "^4.0.1",
     "pdfmake": "^0.2.23",
@@ -92,12 +92,27 @@
     "rootDir": "src",
     "testRegex": ".*\\.spec\\.ts$",
     "transform": {
+      "^.+/node_modules/(parse5|entities)/.+\\.js$": [
+        "ts-jest",
+        {
+          "tsconfig": {
+            "allowJs": true,
+            "module": "commonjs",
+            "target": "ES2021"
+          },
+          "isolatedModules": true,
+          "diagnostics": false
+        }
+      ],
       "^.+\\.(t|j)s$": "ts-jest"
     },
     "collectCoverageFrom": [
       "**/*.(t|j)s"
     ],
     "coverageDirectory": "../coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "transformIgnorePatterns": [
+      "/node_modules/(?!(parse5|entities)/)"
+    ]
   }
 }
