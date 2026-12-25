@@ -22,16 +22,13 @@ import { SessionsService } from '../users/sessions.service';
 import { UsersService } from '../users/users.service';
 import { Throttle } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
+import { PASSWORD_MESSAGE, PASSWORD_RULE } from './password-rule';
+import { AllowInPreview } from './preview-read-only.guard';
 import { Public } from './public.decorator';
 import { AuthUser } from './jwt.strategy';
 import { ClientIp } from './client-ip.throttler.guard';
 import { SignupService } from './signup.service';
 import { WorkspacesService } from '../workspaces/workspaces.service';
-
-/** 10+ chars with a letter and a digit; 72 = bcrypt's input limit */
-const PASSWORD_RULE = /^(?=.*[A-Za-z])(?=.*\d).{10,72}$/;
-const PASSWORD_MESSAGE =
-  'Password must be 10 to 72 characters with at least one letter and one digit';
 
 const NO_CONTROL_CHARS = /^[^\u0000-\u001f\u007f]*$/;
 const NO_CONTROL_CHARS_MESSAGE = 'Must be a single line of text';
@@ -202,7 +199,14 @@ export class AuthController {
     if (!user) return req.user;
     // shown next to the account in the switcher (MISS-0206)
     const workspace = await this.workspaces.get(req.user.workspaceId);
-    return { ...this.users.toMe(user), workspace_name: workspace.name };
+    return {
+      ...this.users.toMe(user),
+      workspace_name: workspace.name,
+      // MITP-1070: the web app shows the preview banner when this is set
+      ...(req.user.impersonatedBy
+        ? { impersonated_by: req.user.impersonatedBy.email }
+        : {}),
+    };
   }
 
   @Patch('me')
@@ -216,6 +220,7 @@ export class AuthController {
    * the cookie token before clearing the cookie, so the token is dead server-side too and
    * the member shows offline at once. Other devices keep their own sessions.
    */
+  @AllowInPreview()
   @Post('logout')
   @HttpCode(204)
   async logout(@Req() req: { user: AuthUser }) {

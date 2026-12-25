@@ -44,6 +44,6 @@ export function proxy(req: NextRequest) {
 export const config = {
   // everything except Next internals, static files and the API rewrite
   matcher: [
-    "/((?!api|auth/session|auth/account|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|ico|txt)$).*)",
+    "/((?!api|auth/session|auth/account|auth/preview|_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|ico|txt)$).*)",
   ],
 };

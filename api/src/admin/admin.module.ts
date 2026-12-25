@@ -1,3 +1,7 @@
+import { AuthModule } from '../auth/auth.module';
+import { UsersModule } from '../users/users.module';
+import { ClientSupportService } from './client-support.service';
+import { AdminAction } from './entities/admin-action.entity';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { IntegrationsModule } from '../integrations/integrations.module';
@@ -12,11 +16,19 @@ import { SuperAdminGuard } from './super-admin.guard';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Workspace, WorkspaceMember, Property]),
+    TypeOrmModule.forFeature([
+      User,
+      Workspace,
+      WorkspaceMember,
+      Property,
+      AdminAction,
+    ]),
     WorkspacesModule,
     IntegrationsModule,
+    AuthModule,
+    UsersModule,
   ],
   controllers: [AdminController],
-  providers: [AdminService, SuperAdminGuard],
+  providers: [AdminService, ClientSupportService, SuperAdminGuard],
 })
 export class AdminModule {}

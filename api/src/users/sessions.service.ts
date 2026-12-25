@@ -40,7 +40,12 @@ export class SessionsService {
   ) {}
 
   /** A new sign-in: returns the id to put in the JWT as `jti`. */
-  async start(user: User, userAgent?: string | null, now = new Date()) {
+  async start(
+    user: User,
+    userAgent?: string | null,
+    now = new Date(),
+    impersonatorId: number | null = null,
+  ) {
     const id = randomBytes(16).toString('hex');
     await this.repo.insert({
       id,
@@ -49,6 +54,7 @@ export class SessionsService {
       user_agent: userAgent ? userAgent.slice(0, 255) : null,
       last_seen_at: now,
       ended_at: null,
+      impersonator_id: impersonatorId,
     });
     return id;
   }
@@ -105,7 +111,8 @@ export class SessionsService {
     const cutoff = now.getTime() - PRESENCE_TIMEOUT_MS;
     for (const r of rows) {
       const p = out.get(r.user_id);
-      if (!p) continue;
+      // a super admin's preview is not the member being there (MITP-1070)
+      if (!p || r.impersonator_id) continue;
       const seen = new Date(r.last_seen_at);
       if (!p.last_seen_at || seen > p.last_seen_at) p.last_seen_at = seen;
       if (

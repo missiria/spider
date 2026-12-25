@@ -207,6 +207,8 @@ export interface User {
   avatar_hash?: string;
   /** only on GET /auth/me (MISS-0206) */
   workspace_name?: string;
+  /** only on GET /auth/me during a preview: the super admin's email (MITP-1070) */
+  impersonated_by?: string;
   /** only on GET/PATCH /auth/me: Monday digest of new opportunities (MISS-0196) */
   weekly_opportunities_email?: boolean;
   created_at: string;

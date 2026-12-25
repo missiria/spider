@@ -80,6 +80,7 @@ no-referrer`, `Permissions-Policy`, `Cache-Control: no-store`, `x-powered-by` re
 - Sync runs keep `sync_runs` rows with per-dimension details and errors; failures surface on
   the property (`last_error`), on the System page and in `GET /settings/health` (used by
   `scripts/smoke.sh`).
+- `admin_actions` records each client preview and password change by a super admin (ADR-0013).
 - Login success/failure lines in the API log (pm2) with user id / email and IP.
 
 ## Known gaps (accepted for the private beta, tracked)

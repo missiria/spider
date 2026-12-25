@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { User } from '../users/entities/user.entity';
 import { WorkspaceMember } from './entities/workspace-member.entity';
 import { Workspace } from './entities/workspace.entity';
 import { currentWorkspaceId, requestContext } from './request-context';
@@ -88,6 +89,16 @@ export class WorkspacesService {
       select: { user_id: true },
     });
     return rows.map((r) => r.user_id);
+  }
+
+  /**
+   * An admin of the operator workspace: the SuperAdminGuard rule for any account. Says nothing
+   * about the account being active.
+   */
+  async isSuperAdmin(user: Pick<User, 'id' | 'role'>): Promise<boolean> {
+    if (user.role !== 'admin') return false;
+    const id = await this.workspaceIdFor(user.id);
+    return id !== null && (await this.get(id)).slug === DEFAULT_WORKSPACE_SLUG;
   }
 
   // ---- tenant resolution -------------------------------------------------

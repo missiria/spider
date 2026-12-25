@@ -6,7 +6,8 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as dotenv from 'dotenv';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 // supertest is CommonJS and the api tsconfig has no esModuleInterop
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import request = require('supertest');
@@ -50,6 +51,57 @@ const { RemeasureService } = require('../src/opportunities/remeasure.service');
 
 describe('Spider API (e2e)', () => {
   afterEach(() => jest.useRealTimers()); // a test that pins Date never leaks it
+  /** last day of the recorded GSC daily fixtures (the DB is empty before the first backfill) */
+  const fixtureEnd = () => {
+    const dir = join(__dirname, '..', 'fixtures', 'gsc', 'daily');
+    let max = '';
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      const body = JSON.parse(readFileSync(join(dir, f), 'utf8')) as {
+        rows?: { keys: string[] }[];
+      };
+      for (const r of body.rows ?? []) if (r.keys[0] > max) max = r.keys[0];
+    }
+    if (!max) throw new Error('no GSC daily fixtures to pin today to');
+    return max;
+  };
+  /**
+   * Pin "today" to 3 days after the last data day (GSC data lag), so date windows
+   * computed from `new Date()` keep covering the fixtures whatever the real date
+   * (MISS-0173, MISS-0218). Only Date is faked: HTTP, timers and the DB driver run for real.
+   */
+  const pinTo = (lastDataDay: string) =>
+    jest.useFakeTimers({
+      now: new Date(`${lastDataDay}T12:00:00Z`).getTime() + 3 * 86_400_000,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  const pinTodayToFixtureFiles = () => pinTo(fixtureEnd());
+  const pinTodayToFixtures = async (propertyId?: number) => {
+    const ds = app.get(DataSource);
+    const [row] = (await ds.query(
+      propertyId === undefined
+        ? "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics"
+        : "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics WHERE property_id = ?",
+      propertyId === undefined ? [] : [propertyId],
+    )) as { d: string | null }[];
+    if (!row?.d) throw new Error('no fixture metrics to pin today to');
+    pinTo(row.d);
+    return row.d;
+  };
   let app: INestApplication;
   let http: ReturnType<typeof request>;
   let token = '';
@@ -90,6 +142,7 @@ describe('Spider API (e2e)', () => {
     // clean slate every run, keep the schema
     await ds.query('SET FOREIGN_KEY_CHECKS = 0');
     for (const t of [
+      'admin_actions',
       'link_maps',
       'property_transfer_events',
       'property_transfers',
@@ -267,6 +320,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('checker: shared property connects and backfills; unshared stays pending', async () => {
+    pinTodayToFixtureFiles(); // the backfill windows end 3 days before today (MISS-0218)
     const unshared = await http
       .post('/properties')
       .set(auth())
@@ -532,6 +586,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('opportunities: scan, dedupe, tracking with audit history', async () => {
+    await pinTodayToFixtures();
     const first = await http
       .post('/opportunities/scan')
       .set(auth())
@@ -798,6 +853,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('re-measure (MISS-0207): monitoring status, planned day, scan guard, cron verdict exactly once', async () => {
+    await pinTodayToFixtures();
     const ds = app.get(DataSource);
     const iso = (d: Date) => d.toISOString().slice(0, 10);
     const active = await http
@@ -2487,33 +2543,8 @@ describe('Spider API (e2e)', () => {
       ds.getRepository('Property').findOneByOrFail({ id: propertyId });
     const count = async (sql: string) =>
       Number((await ds.query(sql, [propertyId]))[0].n);
-    const end = (
-      await ds.query(
-        "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics WHERE property_id = ?",
-        [propertyId],
-      )
-    )[0].d as string;
-    // The incremental window ends 3 days before "today": pin today to the fixtures (MISS-0173),
-    // faking Date only so HTTP, timers and the database driver keep running for real.
-    jest.useFakeTimers({
-      now: new Date(`${end}T12:00:00Z`).getTime() + 3 * 86_400_000,
-      doNotFake: [
-        'hrtime',
-        'nextTick',
-        'performance',
-        'queueMicrotask',
-        'requestAnimationFrame',
-        'cancelAnimationFrame',
-        'requestIdleCallback',
-        'cancelIdleCallback',
-        'setImmediate',
-        'clearImmediate',
-        'setInterval',
-        'clearInterval',
-        'setTimeout',
-        'clearTimeout',
-      ],
-    });
+    // The incremental window ends 3 days before "today": pin today to the fixtures (MISS-0173)
+    await pinTodayToFixtures(propertyId);
 
     // 1. page cap hit on queries → partial, surfaced in API + health; query rows of the window kept
     const realQueryAll = gsc.queryAll.bind(gsc);
@@ -3115,6 +3146,141 @@ describe('Spider API (e2e)', () => {
       .expect(404);
   });
 
+  it('client support: read-only preview and password change by a super admin (MITP-1070, MITP-1071)', async () => {
+    const workspaces = app.get(WorkspacesService);
+    const users = app.get(UsersService);
+    const ds = app.get(DataSource);
+    const as = (t: string) => ({ Authorization: `Bearer ${t}` });
+    const signIn = (email: string, password: string) =>
+      http.post('/auth/login').send({ email, password });
+    const ws = await workspaces.create('support-client', 'Support client');
+    const make = (email: string, role: string, workspaceId: number) =>
+      users.create({
+        email,
+        password: 'Old-client-pass-1',
+        name: email,
+        role,
+        workspaceId,
+      });
+    const client = await make('support@example.com', 'admin', ws.id);
+    const op = await workspaces.ensureDefault();
+    const otherAdmin = await make('second-op@example.com', 'admin', op.id);
+    const clientToken = (
+      await signIn('support@example.com', 'Old-client-pass-1').expect(200)
+    ).body.token as string;
+    const me = (await http.get('/auth/me').set(auth()).expect(200)).body;
+    const url = (id: number, what: string) => `/admin/accounts/${id}/${what}`;
+    const pw = { password: 'New-client-pass-2' };
+
+    // clients cannot use either; neither works on oneself, a super admin or nobody
+    await http.post(url(me.id, 'preview')).set(as(clientToken)).expect(403);
+    await http
+      .post(url(me.id, 'password'))
+      .set(as(clientToken))
+      .send(pw)
+      .expect(403);
+    for (const [id, status] of [
+      [me.id, 400],
+      [otherAdmin.id, 403],
+      [999999, 404],
+    ] as const) {
+      await http.post(url(id, 'preview')).set(auth()).expect(status);
+      await http.post(url(id, 'password')).set(auth()).send(pw).expect(status);
+    }
+
+    // the token is only handed to our own web server
+    process.env.INTERNAL_PROXY_SECRET = 'e2e-proxy-secret';
+    try {
+      await http.post(url(client.id, 'preview')).set(auth()).expect(403);
+      await http
+        .post(url(client.id, 'preview'))
+        .set({ ...auth(), 'x-spider-proxy-secret': 'e2e-proxy-secret' })
+        .expect(201);
+    } finally {
+      delete process.env.INTERNAL_PROXY_SECRET;
+    }
+
+    const open = async (by = auth()) =>
+      (await http.post(url(client.id, 'preview')).set(by).expect(201)).body
+        .token as string;
+    const preview = await open();
+    const seen = await http.get('/auth/me').set(as(preview)).expect(200);
+    expect(seen.body).toMatchObject({
+      email: 'support@example.com',
+      workspace_name: 'Support client',
+      impersonated_by: me.email,
+    });
+    const own = await http.get('/auth/me').set(as(clientToken)).expect(200);
+    expect(own.body.impersonated_by).toBeUndefined();
+
+    // reads work, writes do not, and there is no way back up to /admin
+    await http.get('/properties').set(as(preview)).expect(200);
+    const refused = await http
+      .patch('/auth/me')
+      .set(as(preview))
+      .send({ name: 'Changed' })
+      .expect(403);
+    expect(refused.body.message).toMatch(/Read-only preview/);
+    await http.post('/auth/revoke-sessions').set(as(preview)).expect(403);
+    await http.post('/views').set(as(preview)).send({}).expect(403);
+    await http.get('/admin/whoami').set(as(preview)).expect(403);
+
+    // exit ends the preview only
+    await http.post('/auth/logout').set(as(preview)).expect(204);
+    await http.get('/auth/me').set(as(preview)).expect(401);
+    await http.get('/auth/me').set(as(clientToken)).expect(200);
+
+    // it dies with the rights of the super admin who opened it
+    const opToken = (
+      await signIn('second-op@example.com', 'Old-client-pass-1').expect(200)
+    ).body.token as string;
+    const second = await open(as(opToken));
+    await http.get('/auth/me').set(as(second)).expect(200);
+    await http
+      .post(`/admin/accounts/${otherAdmin.id}/deactivate`)
+      .set(auth())
+      .expect(204);
+    await http.get('/auth/me').set(as(second)).expect(401);
+
+    // password: weak refused, then old password, sessions and preview all stop working
+    await http
+      .post(url(client.id, 'password'))
+      .set(auth())
+      .send({ password: 'short1' })
+      .expect(400);
+    const third = await open();
+    await http
+      .post(url(client.id, 'password'))
+      .set(auth())
+      .send(pw)
+      .expect(204);
+    await http.get('/auth/me').set(as(clientToken)).expect(401);
+    await http.get('/auth/me').set(as(third)).expect(401);
+    await signIn('support@example.com', 'Old-client-pass-1').expect(401);
+    await signIn('support@example.com', pw.password).expect(200);
+
+    // a deactivated account: no preview, and a new password does not reactivate it
+    await http.post(url(client.id, 'deactivate')).set(auth()).expect(204);
+    await http.post(url(client.id, 'preview')).set(auth()).expect(400);
+    await http
+      .post(url(client.id, 'password'))
+      .set(auth())
+      .send(pw)
+      .expect(204);
+    await signIn('support@example.com', pw.password).expect(401);
+
+    const log = await ds.query(
+      'SELECT action, COUNT(*) AS n FROM admin_actions WHERE target_id = ? GROUP BY action ORDER BY action',
+      [client.id],
+    );
+    expect(
+      log.map((r: { action: string; n: string }) => [r.action, Number(r.n)]),
+    ).toEqual([
+      ['preview', 4],
+      ['set_password', 2],
+    ]);
+  });
+
   it('account switcher: accounts of one browser are independent sessions, each with its avatar (MISS-0206)', async () => {
     const workspaces = app.get(WorkspacesService);
     const users = app.get(UsersService);
@@ -3578,6 +3744,34 @@ describe('Spider API (e2e)', () => {
       (await http.get('/transfers?direction=incoming').set(asO).expect(200))
         .body.items,
     ).toEqual([]);
+    // The invited recipient can review pending activity and ownership before acceptance.
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/events`)
+      .set(asB)
+      .expect(200);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/events`)
+      .set(asO)
+      .expect(404);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/preview`)
+      .expect(401);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/preview`)
+      .set(asO)
+      .expect(404);
+    await http
+      .get(`/transfers/${invited.body.transfer.id}/preview`)
+      .set(asSm)
+      .expect(403);
+    expect(
+      (
+        await http
+          .get(`/transfers/${invited.body.transfer.id}/preview`)
+          .set(asB)
+          .expect(200)
+      ).body,
+    ).toMatchObject({ state: 'ready', destination_workspace: 'Buyer Co' });
 
     // resend replaces the code: the first one dies
     mails.length = 0;
@@ -3884,6 +4078,54 @@ describe('Spider API (e2e)', () => {
     await http
       .post(`/properties/${other.id}/transfer/lock`)
       .set(asS)
+      .expect(200);
+    // In-app acceptance uses the same locked ownership move without an email code.
+    limiter.storage.clear();
+    limiter.hitExpirations?.clear();
+    const inAppProperty = (
+      await http
+        .post('/properties')
+        .set(asS)
+        .send({ siteUrl: 'www.in-app-transfer.com' })
+        .expect(201)
+    ).body.property;
+    await http
+      .post(`/properties/${inAppProperty.id}/transfer/unlock`)
+      .set(asS)
+      .expect(200);
+    const inAppTransfer = (
+      await http
+        .post(`/properties/${inAppProperty.id}/transfer/invite`)
+        .set(asS)
+        .send({
+          email: 't-buyer@example.com',
+          email_confirm: 't-buyer@example.com',
+        })
+        .expect(201)
+    ).body.transfer;
+    await http.post(`/transfers/${inAppTransfer.id}/accept`).expect(401);
+    await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asSm)
+      .expect(403);
+    await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asO)
+      .expect(404);
+    await http.get(`/properties/${inAppProperty.id}`).set(asB).expect(404);
+    const inAppAccepted = await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asB)
+      .expect(200);
+    expect(inAppAccepted.body).toMatchObject({
+      status: 'completed',
+      property_id: inAppProperty.id,
+    });
+    await http.get(`/properties/${inAppProperty.id}`).set(asB).expect(200);
+    await http.get(`/properties/${inAppProperty.id}`).set(asS).expect(404);
+    await http
+      .post(`/transfers/${inAppTransfer.id}/accept`)
+      .set(asB)
       .expect(200);
   });
 

@@ -45,4 +45,8 @@ export class UserSession {
 
   @Column({ type: 'timestamp', nullable: true })
   ended_at: Date | null;
+
+  /** MITP-1070: set on a super admin's preview; such a session never counts as presence */
+  @Column({ type: 'int', nullable: true })
+  impersonator_id: number | null;
 }

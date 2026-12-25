@@ -13,12 +13,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const getMe = vi.fn();
 const getTransfers = vi.fn();
 const getTransferEvents = vi.fn();
+const previewIncomingTransfer = vi.fn();
+const acceptIncomingTransfer = vi.fn();
 const resendTransfer = vi.fn();
 const cancelTransfer = vi.fn();
 vi.mock("@/lib/api", () => ({
   getMe: (...a: unknown[]) => getMe(...a),
   getTransfers: (...a: unknown[]) => getTransfers(...a),
   getTransferEvents: (...a: unknown[]) => getTransferEvents(...a),
+  previewIncomingTransfer: (...a: unknown[]) => previewIncomingTransfer(...a),
+  acceptIncomingTransfer: (...a: unknown[]) => acceptIncomingTransfer(...a),
   resendTransfer: (...a: unknown[]) => resendTransfer(...a),
   cancelTransfer: (...a: unknown[]) => cancelTransfer(...a),
   errorMessage: (e: unknown) => String(e),
@@ -87,7 +91,45 @@ describe("Transfer Manager (MISS-0204)", () => {
     const inc = await screen.findByRole("table");
     expect(within(inc).getByText("Seller · Seller Co")).toBeTruthy();
     expect(within(inc).queryByRole("button", { name: "Resend" })).toBeNull();
-    expect(within(inc).getByText(/Accept from the email link/)).toBeTruthy();
+    expect(
+      within(inc).getByRole("button", { name: "Review and accept" }),
+    ).toBeTruthy();
+  });
+
+  it("reviews an incoming transfer and accepts it in Spider", async () => {
+    getMe.mockResolvedValue({ role: "admin" });
+    getTransfers.mockImplementation((direction: string) =>
+      Promise.resolve(
+        direction === "incoming" ? [row({ id: 9, direction: "incoming" })] : [],
+      ),
+    );
+    previewIncomingTransfer.mockResolvedValue({
+      state: "ready",
+      transfer: row({ id: 9, direction: "incoming" }),
+      destination_workspace: "Buyer Co",
+      google_note: "Search Console access is managed by Spider.",
+    });
+    acceptIncomingTransfer.mockResolvedValue({
+      status: "completed",
+      property_id: 7,
+      transfer_id: 9,
+    });
+    render(<TransfersPage />);
+    fireEvent.click(screen.getByRole("tab", { name: "Incoming" }));
+    const table = await screen.findByRole("table");
+    fireEvent.click(
+      within(table).getByRole("button", { name: "Review and accept" }),
+    );
+    const dialog = await screen.findByRole("dialog");
+    expect(
+      await within(dialog).findByText(/The sender will lose access/),
+    ).toBeTruthy();
+    expect(previewIncomingTransfer).toHaveBeenCalledWith(9);
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Accept transfer" }),
+    );
+    await waitFor(() => expect(acceptIncomingTransfer).toHaveBeenCalledWith(9));
+    await waitFor(() => expect(getTransfers).toHaveBeenCalledWith("incoming"));
   });
 
   it("tabs are keyboard reachable and the activity log opens in a dialog", async () => {

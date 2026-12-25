@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import { Avatar } from "@/components/Avatar";
+import { SetPasswordDialog } from "@/components/SetPasswordDialog";
 import { SignupsCard } from "@/components/SignupsCard";
 import { Button, Card, ErrorBox, KpiCard, Spinner } from "@/components/ui";
 import {
@@ -15,6 +16,7 @@ import {
   listAdminWorkspaces,
   sendSmtpTest,
   setAccountActive,
+  startPreview,
   type AdminAccount,
   type AdminOverview,
   type AdminSmtp,
@@ -40,6 +42,7 @@ export default function XDashboardPage() {
   const [data, setData] = useState<Data | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [passwordFor, setPasswordFor] = useState<AdminAccount | null>(null);
   const [testing, setTesting] = useState(false);
 
   const load = useCallback(async () => {
@@ -84,6 +87,18 @@ export default function XDashboardPage() {
     }
   };
 
+  const viewAs = async (a: AdminAccount) => {
+    setBusyId(a.id);
+    try {
+      await startPreview(a.id);
+      // full page load: nothing of the super admin's data stays in memory
+      window.location.assign("/");
+    } catch (err) {
+      toast.error(errorMessage(err));
+      setBusyId(null);
+    }
+  };
+
   const testSmtp = async () => {
     setTesting(true);
     try {
@@ -124,7 +139,8 @@ export default function XDashboardPage() {
         <div className="p-5 pb-3">
           <h2 className="font-medium">Accounts</h2>
           <p className="mt-1 text-sm text-muted">
-            Deactivating signs the person out on every device. Their data stays.
+            View as opens Spider as the client, read-only. Setting a password or
+            deactivating signs the person out on every device. Their data stays.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -169,13 +185,38 @@ export default function XDashboardPage() {
                   </td>
                   <td className="px-5 py-2.5 text-right">
                     {a.approval_status === "approved" && a.id !== meId && (
-                      <Button
-                        variant={a.is_active ? "secondary" : "primary"}
-                        disabled={busyId === a.id}
-                        onClick={() => toggle(a)}
-                      >
-                        {a.is_active ? "Deactivate" : "Reactivate"}
-                      </Button>
+                      <div className="flex justify-end gap-2 whitespace-nowrap">
+                        {!a.super_admin && (
+                          <>
+                            <Button
+                              variant="secondary"
+                              disabled={busyId === a.id || !a.is_active}
+                              title={
+                                a.is_active
+                                  ? undefined
+                                  : "Reactivate the account to preview it"
+                              }
+                              onClick={() => void viewAs(a)}
+                            >
+                              View as
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              disabled={busyId === a.id}
+                              onClick={() => setPasswordFor(a)}
+                            >
+                              Set password
+                            </Button>
+                          </>
+                        )}
+                        <Button
+                          variant={a.is_active ? "secondary" : "primary"}
+                          disabled={busyId === a.id}
+                          onClick={() => toggle(a)}
+                        >
+                          {a.is_active ? "Deactivate" : "Reactivate"}
+                        </Button>
+                      </div>
                     )}
                   </td>
                 </tr>
@@ -184,6 +225,13 @@ export default function XDashboardPage() {
           </table>
         </div>
       </Card>
+
+      {passwordFor && (
+        <SetPasswordDialog
+          account={passwordFor}
+          onClose={() => setPasswordFor(null)}
+        />
+      )}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card className="overflow-hidden">

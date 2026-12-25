@@ -504,6 +504,8 @@ export interface AdminAccount {
   name: string;
   company: string | null;
   role: "admin" | "member";
+  /** admin of the operator workspace: no preview, no password change */
+  super_admin: boolean;
   is_active: boolean;
   approval_status: "approved" | "pending" | "rejected";
   created_at: string;
@@ -537,6 +539,37 @@ export const listAdminAccounts = () =>
     .then((r) => r.data.items);
 export const setAccountActive = (id: number, active: boolean) =>
   api.post(`/admin/accounts/${id}/${active ? "reactivate" : "deactivate"}`);
+export const setAccountPassword = (id: number, password: string) =>
+  api.post(`/admin/accounts/${id}/password`, { password });
+
+/**
+ * Opens a client account read-only (MITP-1070). Like a switch of account, the caller must do
+ * a full page load afterwards.
+ */
+export async function startPreview(id: number): Promise<void> {
+  const res = await fetch("/auth/preview", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { message?: string };
+    throw new Error(data.message ?? "Could not open the preview");
+  }
+  clearStoredFilters();
+  announceSwitch();
+}
+
+export async function exitPreview(): Promise<void> {
+  const res = await fetch("/auth/preview", { method: "DELETE" });
+  // 404: another tab already left the preview
+  if (!res.ok && res.status !== 404) {
+    throw new Error("Could not leave the preview");
+  }
+  clearStoredFilters();
+  announceSwitch();
+}
+
 export const listAdminWorkspaces = () =>
   api
     .get<{ items: AdminWorkspace[] }>("/admin/workspaces")
@@ -882,6 +915,16 @@ export const getTransferEvents = (id: number) =>
   api
     .get<{ items: TransferEvent[] }>(`/transfers/${id}/events`)
     .then((r) => r.data.items);
+
+export const previewIncomingTransfer = (id: number) =>
+  api.get<TransferPreview>(`/transfers/${id}/preview`).then((r) => r.data);
+
+export const acceptIncomingTransfer = (id: number) =>
+  api
+    .post<{ status: "completed"; property_id: number; transfer_id: number }>(
+      `/transfers/${id}/accept`,
+    )
+    .then((r) => r.data);
 
 export const previewTransfer = (code: string) =>
   api.post<TransferPreview>("/transfers/preview", { code }).then((r) => r.data);

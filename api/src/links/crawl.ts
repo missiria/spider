@@ -17,6 +17,14 @@ export type Page = {
   redirect?: string;
   title?: string;
   links: Link[];
+  imageAudit?: {
+    checked: number;
+    findings: {
+      url: string;
+      kind: 'missing' | 'empty';
+      placement: Link['placement'];
+    }[];
+  };
   error?: string;
 };
 export type Snapshot = { at: string; pages: Page[]; partial: boolean };
@@ -80,6 +88,7 @@ export function extract(page: Page, html: string, site: string) {
   const { internal } = scope(site);
   const seen = new Set<string>();
   let base = page.url;
+  const images: NonNullable<Page['imageAudit']> = { checked: 0, findings: [] };
   function visit(node: Node, placement: Link['placement']) {
     if ('tagName' in node) {
       const tag = node.tagName;
@@ -97,6 +106,38 @@ export function extract(page: Page, html: string, site: string) {
           /\bmenu\b/.test(attr(node, 'class') || ''))
       )
         placement = 'menu';
+      // Inspect markup only. Image hosts (including external CDNs) are never fetched.
+      if (tag === 'img') {
+        const src =
+          attr(node, 'data-src') ||
+          attr(node, 'data-lazy-src') ||
+          attr(node, 'src') ||
+          attr(node, 'srcset')?.trim().split(/\s+/)[0];
+        if (src?.trim()) {
+          try {
+            const image = new URL(src, base);
+            if (
+              /^https?:$/.test(image.protocol) &&
+              !image.username &&
+              !image.password &&
+              image.href.length <= 2048
+            ) {
+              images.checked++;
+              const alt = attr(node, 'alt');
+              if (!alt?.trim()) {
+                image.hash = '';
+                images.findings.push({
+                  url: image.href,
+                  kind: alt === undefined ? 'missing' : 'empty',
+                  placement,
+                });
+              }
+            }
+          } catch {
+            /* ignore invalid image URLs */
+          }
+        }
+      }
       if (tag === 'title') page.title = content(node);
       const href = attr(node, 'href');
       if (tag === 'base' && href) {
@@ -142,6 +183,7 @@ export function extract(page: Page, html: string, site: string) {
       for (const child of node.childNodes) visit(child, placement);
   }
   visit(parse(html), 'body');
+  page.imageAudit = images;
 }
 
 async function read(url: string) {
@@ -235,6 +277,9 @@ export async function crawl(
     pages,
     partial:
       pages.length < queue.size ||
-      pages.some((p) => !!p.error || p.status >= 500),
+      pages.some(
+        (p) =>
+          !!p.error || p.status >= 500 || [401, 403, 429].includes(p.status),
+      ),
   };
 }

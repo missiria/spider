@@ -99,8 +99,23 @@ export class TransfersController {
   }
 
   @Get(':id/events')
-  history(@Param('id', ParseIntPipe) id: number) {
-    return this.transfers.history(id).then((items) => ({ items }));
+  history(@Param('id', ParseIntPipe) id: number, @Req() req: Req) {
+    return this.transfers.history(id, req.user).then((items) => ({ items }));
+  }
+
+  /** Signed-in recipient can review and accept their own invitation without an email code. */
+  @Get(':id/preview')
+  @Roles('admin')
+  previewIncoming(@Param('id', ParseIntPipe) id: number, @Req() req: Req) {
+    return this.transfers.previewById(id, req.user);
+  }
+
+  @Post(':id/accept')
+  @Roles('admin')
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(200)
+  acceptIncoming(@Param('id', ParseIntPipe) id: number, @Req() req: Req) {
+    return this.transfers.acceptById(id, req.user);
   }
 
   @Post(':id/resend')

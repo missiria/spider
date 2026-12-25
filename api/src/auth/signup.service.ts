@@ -283,14 +283,19 @@ export class SignupService {
       );
     }
     const { user } = found;
+    await this.changePassword(user, password);
+    this.logger.log(`reset: password changed user=${user.id}`);
+    return user.email;
+  }
+
+  /** Stores the new password, ends every session and kills every outstanding link. */
+  async changePassword(user: User, password: string): Promise<void> {
     user.password_hash = await bcrypt.hash(password, 10);
     // signs the account out everywhere: a reset usually means the old password leaked
     user.token_version += 1;
     await this.users.save(user);
-    // every outstanding link of this account dies with the one just used
+    // every outstanding link of this account dies with the old password
     await this.retireTokens(user.id);
-    this.logger.log(`reset: password changed user=${user.id}`);
-    return user.email;
   }
 
   // ---- tokens ------------------------------------------------------------

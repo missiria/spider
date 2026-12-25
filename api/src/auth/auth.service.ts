@@ -8,6 +8,7 @@ import {
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcryptjs';
 import { SessionsService } from '../users/sessions.service';
+import { User } from '../users/entities/user.entity';
 import { UsersService } from '../users/users.service';
 import { JwtPayload } from './jwt.strategy';
 
@@ -30,6 +31,8 @@ export interface AuthResponse {
 export const FAILURE_LIMIT = 10;
 export const FAILURE_WINDOW_MS = 15 * 60_000;
 export const ACCOUNT_SOFT_LIMIT = 20;
+/** MITP-1070: a preview of a client account ends by itself after this */
+export const PREVIEW_TTL_SECONDS = 60 * 60;
 export const MAX_TRACKED = 10_000;
 const MAX_DELAY_MS = 4_000;
 // hash of a random string, computed once: used for the dummy compare on unknown accounts
@@ -106,6 +109,31 @@ export class AuthService {
         name: user.name,
         role: user.role,
       },
+    };
+  }
+
+  /**
+   * MITP-1070: a token on `target` for the super admin `actor`. The `imp` claim makes every
+   * request read-only (PreviewReadOnlyGuard) and ties the token to the super admin's rights.
+   */
+  async issuePreview(
+    target: User,
+    actor: User,
+    userAgent?: string | null,
+  ): Promise<{ token: string }> {
+    const payload: JwtPayload = {
+      sub: target.id,
+      email: target.email,
+      role: target.role,
+      ver: target.token_version,
+      jti: await this.sessions.start(target, userAgent, new Date(), actor.id),
+      imp: actor.id,
+      impv: actor.token_version,
+    };
+    return {
+      token: await this.jwt.signAsync(payload, {
+        expiresIn: PREVIEW_TTL_SECONDS,
+      }),
     };
   }
 
