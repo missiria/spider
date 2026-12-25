@@ -95,6 +95,7 @@ function pathOf(url: string): string {
   }
 }
 
+import { ChartDataTable } from "@/components/ChartDataTable";
 import { LinkMap } from "@/components/links/LinkMap";
 import { filtersFromConfig, splitKeys, toggleKey } from "@/lib/filters";
 
@@ -1038,66 +1039,76 @@ function PropertyView({ id }: { id: number }) {
               : "No daily data in this period yet."}
           </div>
         ) : (
-          <div
-            className="h-72 w-full"
-            role="img"
-            aria-label="Daily clicks and impressions"
-          >
-            <ResponsiveContainer>
-              <LineChart
-                data={data.series}
-                margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
-              >
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  stroke="var(--chart-grid)"
-                />
-                <XAxis
-                  dataKey="date"
-                  tickFormatter={shortDate}
-                  tick={{ fontSize: 12, fill: "var(--muted)" }}
-                  stroke="var(--chart-grid)"
-                  minTickGap={24}
-                />
-                <YAxis
-                  yAxisId="left"
-                  tick={{ fontSize: 12, fill: "var(--muted)" }}
-                  stroke="var(--chart-grid)"
-                  width={48}
-                  tickFormatter={(v: number) => formatInt(v)}
-                />
-                <YAxis
-                  yAxisId="right"
-                  orientation="right"
-                  tick={{ fontSize: 12, fill: "var(--muted)" }}
-                  stroke="var(--chart-grid)"
-                  width={56}
-                  tickFormatter={(v: number) => formatInt(v)}
-                />
-                <Tooltip formatter={(v) => formatInt(Number(v))} />
-                <Line
-                  yAxisId="left"
-                  type="monotone"
-                  dataKey="clicks"
-                  name="Clicks"
-                  stroke="var(--primary)"
-                  strokeWidth={2}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-                <Line
-                  yAxisId="right"
-                  type="monotone"
-                  dataKey="impressions"
-                  name="Impressions"
-                  stroke="var(--chart-secondary)"
-                  strokeWidth={1.5}
-                  dot={false}
-                  isAnimationActive={false}
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
+          <>
+            <div
+              className="h-72 w-full"
+              role="img"
+              aria-label="Daily clicks and impressions"
+            >
+              <ResponsiveContainer>
+                <LineChart
+                  data={data.series}
+                  margin={{ top: 8, right: 16, left: 0, bottom: 0 }}
+                >
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="var(--chart-grid)"
+                  />
+                  <XAxis
+                    dataKey="date"
+                    tickFormatter={shortDate}
+                    tick={{ fontSize: 12, fill: "var(--muted)" }}
+                    stroke="var(--chart-grid)"
+                    minTickGap={24}
+                  />
+                  <YAxis
+                    yAxisId="left"
+                    tick={{ fontSize: 12, fill: "var(--muted)" }}
+                    stroke="var(--chart-grid)"
+                    width={48}
+                    tickFormatter={(v: number) => formatInt(v)}
+                  />
+                  <YAxis
+                    yAxisId="right"
+                    orientation="right"
+                    tick={{ fontSize: 12, fill: "var(--muted)" }}
+                    stroke="var(--chart-grid)"
+                    width={56}
+                    tickFormatter={(v: number) => formatInt(v)}
+                  />
+                  <Tooltip formatter={(v) => formatInt(Number(v))} />
+                  <Line
+                    yAxisId="left"
+                    type="monotone"
+                    dataKey="clicks"
+                    name="Clicks"
+                    stroke="var(--primary)"
+                    strokeWidth={2}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Line
+                    yAxisId="right"
+                    type="monotone"
+                    dataKey="impressions"
+                    name="Impressions"
+                    stroke="var(--chart-secondary)"
+                    strokeWidth={1.5}
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+            <ChartDataTable
+              caption="Daily clicks and impressions"
+              columns={[
+                { key: "clicks", name: "Clicks" },
+                { key: "impressions", name: "Impressions" },
+              ]}
+              rows={data.series}
+            />
+          </>
         )}
       </Card>
 
