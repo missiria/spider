@@ -410,8 +410,7 @@ describe('Spider API (e2e)', () => {
 
   it('content performance: union of both periods, complete comparison only, live query drill-down (MISS-0220)', async () => {
     const base = `/properties/${propertyId}/content`;
-    // the page history the backfill stored depends on the real clock (GSC_DIMENSION_BACKFILL_DAYS
-    // back from today): build both windows from what is stored instead of fixed dates
+    // build both windows from the page history the pinned backfill stored, not from fixed dates
     const [stored] = await app
       .get(DataSource)
       .query(
