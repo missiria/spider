@@ -2,6 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { ChartDataTable } from "@/components/ChartDataTable";
 import { formatInt, shortDate } from "@/lib/format";
 import type { FleetSeries } from "@/lib/types";
 
@@ -65,6 +66,7 @@ export function FleetChart({ series, topIds }: { series: FleetSeries; topIds: nu
           </button>
         ))}
       </div>
+      <ChartDataTable caption="Daily clicks per property" columns={lines.filter((l) => visible.has(l.key))} rows={series.points} />
     </div>
   );
 }
