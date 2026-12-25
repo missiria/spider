@@ -6,7 +6,8 @@
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import * as dotenv from 'dotenv';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 // supertest is CommonJS and the api tsconfig has no esModuleInterop
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 import request = require('supertest');
@@ -50,6 +51,57 @@ const { RemeasureService } = require('../src/opportunities/remeasure.service');
 
 describe('Spider API (e2e)', () => {
   afterEach(() => jest.useRealTimers()); // a test that pins Date never leaks it
+  /** last day of the recorded GSC daily fixtures (the DB is empty before the first backfill) */
+  const fixtureEnd = () => {
+    const dir = join(__dirname, '..', 'fixtures', 'gsc', 'daily');
+    let max = '';
+    for (const f of readdirSync(dir).filter((n) => n.endsWith('.json'))) {
+      const body = JSON.parse(readFileSync(join(dir, f), 'utf8')) as {
+        rows?: { keys: string[] }[];
+      };
+      for (const r of body.rows ?? []) if (r.keys[0] > max) max = r.keys[0];
+    }
+    if (!max) throw new Error('no GSC daily fixtures to pin today to');
+    return max;
+  };
+  /**
+   * Pin "today" to 3 days after the last data day (GSC data lag), so date windows
+   * computed from `new Date()` keep covering the fixtures whatever the real date
+   * (MISS-0173, MISS-0218). Only Date is faked: HTTP, timers and the DB driver run for real.
+   */
+  const pinTo = (lastDataDay: string) =>
+    jest.useFakeTimers({
+      now: new Date(`${lastDataDay}T12:00:00Z`).getTime() + 3 * 86_400_000,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+  const pinTodayToFixtureFiles = () => pinTo(fixtureEnd());
+  const pinTodayToFixtures = async (propertyId?: number) => {
+    const ds = app.get(DataSource);
+    const [row] = (await ds.query(
+      propertyId === undefined
+        ? "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics"
+        : "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics WHERE property_id = ?",
+      propertyId === undefined ? [] : [propertyId],
+    )) as { d: string | null }[];
+    if (!row?.d) throw new Error('no fixture metrics to pin today to');
+    pinTo(row.d);
+    return row.d;
+  };
   let app: INestApplication;
   let http: ReturnType<typeof request>;
   let token = '';
@@ -268,6 +320,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('checker: shared property connects and backfills; unshared stays pending', async () => {
+    pinTodayToFixtureFiles(); // the backfill windows end 3 days before today (MISS-0218)
     const unshared = await http
       .post('/properties')
       .set(auth())
@@ -355,6 +408,156 @@ describe('Spider API (e2e)', () => {
     });
   });
 
+  it('content performance: union of both periods, complete comparison only, live query drill-down (MISS-0220)', async () => {
+    const base = `/properties/${propertyId}/content`;
+    // build both windows from the page history the pinned backfill stored, not from fixed dates
+    const [stored] = await app
+      .get(DataSource)
+      .query(
+        "SELECT DATE_FORMAT(MIN(date), '%Y-%m-%d') mn, DATE_FORMAT(MAX(date), '%Y-%m-%d') mx, COUNT(DISTINCT date) n FROM dimension_metrics WHERE property_id = ? AND dimension = 'page'",
+        [propertyId],
+      );
+    const day = (iso: string, n: number) =>
+      new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000)
+        .toISOString()
+        .slice(0, 10);
+    const half = Math.floor(Number(stored.n) / 2);
+    expect(half).toBeGreaterThanOrEqual(7);
+    const range = `start=${day(stored.mx, -(half - 1))}&end=${stored.mx}`;
+    const s = await http.get(`${base}?${range}`).set(auth()).expect(200);
+    expect(s.body.previousPeriod).toEqual({
+      start: day(stored.mx, -(2 * half - 1)),
+      end: day(stored.mx, -half),
+    });
+    expect(s.body.comparison).toMatchObject({
+      complete: true,
+      expected_days: half,
+      current_days: half,
+      previous_days: half,
+    });
+    expect(s.body.thresholds.min_impressions).toBeGreaterThan(0);
+    for (const m of ['top', 'gaining', 'losing', 'opportunities']) {
+      expect(s.body.lists[m].rows.length).toBeLessThanOrEqual(5);
+    }
+    // Top reconciles with the Top pages breakdown of the same period
+    const d = await http
+      .get(`/properties/${propertyId}?${range}`)
+      .set(auth())
+      .expect(200);
+    expect(s.body.lists.top.rows.map((r: { url: string }) => r.url)).toEqual(
+      d.body.breakdowns.page.rows
+        .slice(0, 5)
+        .map((r: { key: string }) => r.key),
+    );
+    expect(s.body.totals.current_clicks).toBe(
+      d.body.breakdowns.page.rows.reduce(
+        (n: number, r: { clicks: number }) => n + r.clicks,
+        0,
+      ),
+    );
+    const gain = s.body.lists.gaining.rows;
+    for (let i = 1; i < gain.length; i += 1)
+      expect(gain[i - 1].delta.clicks).toBeGreaterThanOrEqual(
+        gain[i].delta.clicks,
+      );
+    if (gain.length) expect(s.body.highlights.gain.url).toBe(gain[0].url);
+    const loss = s.body.lists.losing.rows;
+    for (const r of loss) expect(r.delta.clicks).toBeLessThan(0);
+
+    // one mode, full list
+    const all = await http
+      .get(`${base}?${range}&mode=losing&limit=500`)
+      .set(auth())
+      .expect(200);
+    expect(all.body.total).toBe(s.body.lists.losing.total);
+    expect(all.body.rows.length).toBe(Math.min(500, all.body.total));
+    await http.get(`${base}?${range}&mode=nope`).set(auth()).expect(400);
+    await http.get(`${base}?${range}&limit=0`).set(auth()).expect(400);
+
+    // page regex applies; a query filter makes it unavailable
+    const f = await http
+      .get(`${base}?${range}&mode=top&include_page=/es/`)
+      .set(auth())
+      .expect(200);
+    for (const r of f.body.rows) expect(r.url).toMatch(/\/es\//);
+    const x = await http
+      .get(`${base}?${range}&include_query=iptv`)
+      .set(auth())
+      .expect(200);
+    expect(x.body.unavailable.reason).toBe('cross_dimension');
+
+    // 90 days back reaches before the stored page history: no deltas, never a false drop
+    const long = await http
+      .get(`${base}?start=${stored.mn}&end=${stored.mx}`)
+      .set(auth())
+      .expect(200);
+    expect(long.body.comparison).toMatchObject({
+      complete: false,
+      reason: 'missing_previous',
+    });
+    expect(long.body.lists.losing.rows).toEqual([]);
+    expect(long.body.lists.gaining.rows).toEqual([]);
+    expect(long.body.lists.top.rows[0].state).toBe('no_history');
+
+    // a day without page rows is a gap, unless Google reported zero impressions for it
+    const ds = app.get(DataSource);
+    const gap = day(stored.mx, -half);
+    const pageRows = "property_id = ? AND date = ? AND dimension = 'page'";
+    const comparison = async () =>
+      (await http.get(`${base}?${range}`).set(auth()).expect(200)).body
+        .comparison;
+    const [{ impressions }] = await ds.query(
+      'SELECT impressions FROM daily_metrics WHERE property_id = ? AND date = ?',
+      [propertyId, gap],
+    );
+    const setImpressions = (n: number) =>
+      ds.query(
+        'UPDATE daily_metrics SET impressions = ? WHERE property_id = ? AND date = ?',
+        [n, propertyId, gap],
+      );
+    // park the rows on a date far outside every period, then bring them back
+    await ds.query(
+      `UPDATE dimension_metrics SET date = '2001-01-01' WHERE ${pageRows}`,
+      [propertyId, gap],
+    );
+    try {
+      expect(await comparison()).toMatchObject({
+        complete: false,
+        reason: 'missing_previous',
+        previous_days: half - 1,
+      });
+      await setImpressions(0);
+      expect(await comparison()).toMatchObject({
+        complete: true,
+        previous_days: half,
+      });
+    } finally {
+      await setImpressions(Number(impressions));
+      await ds.query(
+        `UPDATE dimension_metrics SET date = ? WHERE ${pageRows}`,
+        [gap, propertyId, '2001-01-01'],
+      );
+    }
+
+    // query drill-down
+    const url = 'https://www.puntomira.com/es/prueba-gratis-puntomira/';
+    const q = await http
+      .get(`${base}/queries?${range}&url=${encodeURIComponent(url)}`)
+      .set(auth())
+      .expect(200);
+    expect(q.body.url).toBe(url);
+    expect(q.body.queries.length).toBeGreaterThan(0);
+    expect(q.body.queries.length).toBeLessThanOrEqual(10);
+    expect(q.body.query_coverage).toHaveProperty('partial');
+    await http
+      .get(
+        `${base}/queries?${range}&url=${encodeURIComponent('https://evil.example/')}`,
+      )
+      .set(auth())
+      .expect(400);
+    await http.get(`${base}/queries?${range}`).set(auth()).expect(400);
+  });
+
   it('saved views CRUD', async () => {
     const v = await http
       .post('/views')
@@ -382,6 +585,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('opportunities: scan, dedupe, tracking with audit history', async () => {
+    await pinTodayToFixtures();
     const first = await http
       .post('/opportunities/scan')
       .set(auth())
@@ -648,6 +852,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('re-measure (MISS-0207): monitoring status, planned day, scan guard, cron verdict exactly once', async () => {
+    await pinTodayToFixtures();
     const ds = app.get(DataSource);
     const iso = (d: Date) => d.toISOString().slice(0, 10);
     const active = await http
@@ -2337,33 +2542,8 @@ describe('Spider API (e2e)', () => {
       ds.getRepository('Property').findOneByOrFail({ id: propertyId });
     const count = async (sql: string) =>
       Number((await ds.query(sql, [propertyId]))[0].n);
-    const end = (
-      await ds.query(
-        "SELECT DATE_FORMAT(MAX(date), '%Y-%m-%d') d FROM daily_metrics WHERE property_id = ?",
-        [propertyId],
-      )
-    )[0].d as string;
-    // The incremental window ends 3 days before "today": pin today to the fixtures (MISS-0173),
-    // faking Date only so HTTP, timers and the database driver keep running for real.
-    jest.useFakeTimers({
-      now: new Date(`${end}T12:00:00Z`).getTime() + 3 * 86_400_000,
-      doNotFake: [
-        'hrtime',
-        'nextTick',
-        'performance',
-        'queueMicrotask',
-        'requestAnimationFrame',
-        'cancelAnimationFrame',
-        'requestIdleCallback',
-        'cancelIdleCallback',
-        'setImmediate',
-        'clearImmediate',
-        'setInterval',
-        'clearInterval',
-        'setTimeout',
-        'clearTimeout',
-      ],
-    });
+    // The incremental window ends 3 days before "today": pin today to the fixtures (MISS-0173)
+    await pinTodayToFixtures(propertyId);
 
     // 1. page cap hit on queries → partial, surfaced in API + health; query rows of the window kept
     const realQueryAll = gsc.queryAll.bind(gsc);

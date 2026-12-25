@@ -1,3 +1,9 @@
+import type {
+  ContentList,
+  ContentMode,
+  ContentSummary,
+  PageQueries,
+} from "./content";
 import axios, { AxiosError } from "axios";
 import type { PageSize } from "./pagination";
 import { announceSignOut, announceSwitch } from "./authSync";
@@ -287,6 +293,26 @@ export const getProperty = (
   api
     .get<PropertyDetail>(`/properties/${id}`, {
       params: { ...p, ...compact(filters) },
+    })
+    .then((r) => r.data);
+
+export const getContent = (
+  id: number,
+  p: PeriodParams,
+  filters: KeyFilters = {},
+  mode: "summary" | ContentMode = "summary",
+  limit?: number,
+) =>
+  api
+    .get<ContentSummary | ContentList>(`/properties/${id}/content`, {
+      params: { ...p, ...compact(filters), mode, limit },
+    })
+    .then((r) => r.data);
+
+export const getPageQueries = (id: number, p: PeriodParams, url: string) =>
+  api
+    .get<PageQueries>(`/properties/${id}/content/queries`, {
+      params: { ...p, url },
     })
     .then((r) => r.data);
 
