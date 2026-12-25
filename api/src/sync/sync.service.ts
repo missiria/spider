@@ -176,7 +176,7 @@ export class SyncService implements OnModuleInit {
     try {
       // 1. daily totals — one call, never paginated (≤ 487 rows): a success is a complete window
       const dailyRows = await this.gsc.query(
-        property.site_url,
+        property,
         ranges.daily.start,
         ranges.daily.end,
         ['date'],
@@ -260,10 +260,7 @@ export class SyncService implements OnModuleInit {
           details,
         ),
       );
-      if (property.status === 'error') {
-        property.status = 'connected';
-      }
-      await this.properties.save(property);
+      await this.properties.saveSyncResult(property);
 
       const dimRows = Object.values(details.dimensions).reduce(
         (n, d) => n + (d?.rows ?? 0),
@@ -290,7 +287,7 @@ export class SyncService implements OnModuleInit {
       try {
         property.last_error = `${kind} failed: ${message}`.slice(0, 2000);
         property.last_sync_status = 'failed';
-        await this.properties.save(property);
+        await this.properties.saveSyncResult(property);
       } catch (saveErr) {
         this.logger.error(
           `could not record the error on the property: ${(saveErr as Error).message}`,
@@ -326,7 +323,7 @@ export class SyncService implements OnModuleInit {
     try {
       for (const chunk of chunkPeriod(period, CHUNK_DAYS)) {
         const result = await this.gsc.queryAll(
-          property.site_url,
+          property,
           chunk.start,
           chunk.end,
           ['date', DIMENSION_API[dimension]],
@@ -371,7 +368,7 @@ export class SyncService implements OnModuleInit {
     };
     try {
       const result = await this.gsc.querySearchAppearanceByDay(
-        property.site_url,
+        property,
         period.start,
         period.end,
       );

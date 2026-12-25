@@ -42,6 +42,8 @@ export interface PropertyRow {
   data_since: string | null;
   last_error: string | null;
   last_sync_status: "ok" | "partial" | "failed" | null;
+  /** the Google connection that reads it; null = the shared service account */
+  google_connection_id: number | null;
   created_at: string;
   syncing?: boolean;
   last_run?: SyncRun | null;
@@ -261,18 +263,30 @@ export type OpportunityRule =
   | "submitted_not_indexed"
   | "indexing_persistent"
   | "not_indexed_reason";
-export type OpportunityStatus = "open" | "in_progress" | "monitoring" | "done" | "dismissed";
+export type OpportunityStatus =
+  "open" | "in_progress" | "monitoring" | "done" | "dismissed";
 
 /** MISS-0207: stored result of a scheduled (or manual) re-measure. */
-export type RemeasureVerdict = "recovered" | "not_recovered" | "insufficient_data" | "manual";
+export type RemeasureVerdict =
+  "recovered" | "not_recovered" | "insufficient_data" | "manual";
 export interface RemeasureResult {
   verdict: RemeasureVerdict;
   summary: string;
   rule: OpportunityRule;
-  target: { metric: "clicks" | "impressions" | "ctr" | "position"; comparator: "gte" | "lt"; value: number; baseline: number | null } | null;
+  target: {
+    metric: "clicks" | "impressions" | "ctr" | "position";
+    comparator: "gte" | "lt";
+    value: number;
+    baseline: number | null;
+  } | null;
   baseline: { period: Period | null; totals: Partial<MetricTotals> | null };
   flagged: { period: Period | null; totals: Partial<MetricTotals> | null };
-  after: { period: Period; days_available: number; window_days: number; totals: MetricTotals | null };
+  after: {
+    period: Period;
+    days_available: number;
+    window_days: number;
+    totals: MetricTotals | null;
+  };
   remeasure_at: string;
   measured_at: string;
   manual: boolean;
@@ -1048,4 +1062,23 @@ export interface TransferEvent {
   actor: string | null;
   reason: string | null;
   created_at: string;
+}
+
+/** The signed-in person's own Google connection (MISS-0090). */
+export interface GoogleConnectionState {
+  /** false until the operator set up Google sign-in on this server */
+  configured: boolean;
+  connection: {
+    status: "active" | "needs_reconnect";
+    connected_at: string;
+    /** properties of this workspace read through it */
+    properties: number;
+  } | null;
+}
+
+export interface GoogleProperty {
+  site_url: string;
+  permission: string;
+  /** set when the workspace already has it */
+  property: { id: number; status: PropertyStatus } | null;
 }

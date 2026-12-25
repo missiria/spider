@@ -289,7 +289,7 @@ export class IndexingCollectorService implements OnModuleInit {
     let error: string | null = null;
     try {
       await this.countCall(property.id, 'url_inspection');
-      result = await this.gsc.inspectUrl(property.site_url, url);
+      result = await this.gsc.inspectUrl(property, url);
     } catch (err) {
       const status = httpStatus(err);
       if (status === 429) {
@@ -369,7 +369,7 @@ export class IndexingCollectorService implements OnModuleInit {
     let list;
     try {
       await this.countCall(property.id, 'sitemaps');
-      list = await this.gsc.listSitemaps(property.site_url);
+      list = await this.gsc.listSitemaps(property);
     } catch (err) {
       if (httpStatus(err) === 403) {
         throw new ApiStop(

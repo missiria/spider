@@ -25,6 +25,9 @@ vi.mock("@/components/IntegrationsSettings", () => ({
   AlertsSettings: () => null,
   WebhooksSettings: () => null,
 }));
+vi.mock("@/components/GoogleConnection", () => ({
+  GoogleConnection: () => null,
+}));
 vi.mock("@/components/BrandSettings", () => ({ BrandSettings: () => null }));
 vi.mock("@/components/RulesSettings", () => ({ RulesSettings: () => null }));
 vi.mock("@/components/ThemeToggle", () => ({ ThemeToggle: () => null }));

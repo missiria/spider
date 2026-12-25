@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
+import { GoogleReconnectError } from '../google/google-connections.service';
 import { GscService } from '../gsc/gsc.service';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { Property } from './entities/property.entity';
@@ -117,17 +118,30 @@ export class PropertiesService {
   }
 
   /**
-   * The "checker" (ADR-0002): is the property visible to the service account?
+   * The "checker" (ADR-0002): does the service account, or the property's Google connection,
+   * still see the property?
    * Returns the updated property and whether it just became connected.
    */
   async checkAccess(
     property: Property,
   ): Promise<{ property: Property; justConnected: boolean }> {
+    const viaGoogle = property.google_connection_id !== null;
     let sites: string[];
     try {
-      sites = (await this.gsc.listSites()).map((s) => s.siteUrl);
+      sites = (await this.gsc.listSites(property))
+        .filter((s) => !viaGoogle || s.permissionLevel !== 'siteUnverifiedUser')
+        .map((s) => s.siteUrl);
     } catch (err) {
       property.last_checked_at = new Date();
+      if (err instanceof GoogleReconnectError) {
+        // an answer, not a failure: the grant is gone until its owner connects again
+        property.status = 'revoked';
+        property.last_error = err.message;
+        return {
+          property: await this.repo.save(property),
+          justConnected: false,
+        };
+      }
       property.last_error = `Access check failed: ${(err as Error).message}`;
       await this.repo.save(property);
       throw err;
@@ -145,8 +159,9 @@ export class PropertiesService {
       property.last_error = null;
     } else if (wasConnected) {
       property.status = 'revoked';
-      property.last_error =
-        'The service account no longer sees this property in Search Console.';
+      property.last_error = viaGoogle
+        ? 'The connected Google account no longer sees this property in Search Console.'
+        : 'The service account no longer sees this property in Search Console.';
     } else {
       property.status = 'pending';
       property.last_error = null;
@@ -164,7 +179,53 @@ export class PropertiesService {
     return this.repo.find({ where: { status } });
   }
 
-  async save(property: Property): Promise<Property> {
-    return this.repo.save(property);
+  /**
+   * Adds a property the connection was just seen to have access to, or hands it an existing one
+   * that has no working access. Null when the property already works: it keeps its access.
+   * `siteUrl` is stored exactly as Google reports it.
+   */
+  async connectWithGoogle(
+    siteUrl: string,
+    connectionId: number,
+  ): Promise<Property | null> {
+    const ws = await this.workspaces.current();
+    const existing = await this.repo.findOne({
+      where: { workspace_id: ws.id, site_url: siteUrl },
+    });
+    if (existing?.status === 'connected') return null;
+    return this.repo.save(
+      this.repo.create({
+        ...(existing ?? {
+          workspace_id: ws.id,
+          site_url: siteUrl,
+          display_name: displayNameFor(siteUrl).slice(0, 120),
+        }),
+        google_connection_id: connectionId,
+        status: 'connected',
+        connected_at: new Date(),
+        last_checked_at: new Date(),
+        last_error: null,
+      }),
+    );
+  }
+
+  /**
+   * Writes what a sync run found and nothing else. A run takes minutes: its copy of the access
+   * and ownership columns may be out of date by the time it ends.
+   */
+  async saveSyncResult(property: Property): Promise<void> {
+    await this.repo.update(property.id, {
+      last_sync_at: property.last_sync_at,
+      last_sync_status: property.last_sync_status,
+      last_error: property.last_error,
+      data_since: property.data_since,
+      coverage: property.coverage,
+    });
+    if (property.last_sync_status !== 'failed') {
+      await this.repo.update(
+        { id: property.id, status: 'error' },
+        { status: 'connected' },
+      );
+    }
   }
 }

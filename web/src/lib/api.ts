@@ -7,6 +7,8 @@ import type {
   AuthResponse,
   BrowserAccount,
   FleetOverview,
+  GoogleConnectionState,
+  GoogleProperty,
   FleetSeries,
   AlertEventRow,
   AlertRuleRow,
@@ -909,4 +911,37 @@ export const acceptTransfer = (code: string) =>
       "/transfers/accept",
       { code },
     )
+    .then((r) => r.data);
+
+// ---- Google connection (MISS-0090) ------------------------------------------
+
+export const getGoogleConnection = () =>
+  api.get<GoogleConnectionState>("/google/connection").then((r) => r.data);
+
+/** Address of Google's consent page; the browser is sent there. */
+export const startGoogleConnect = () =>
+  api.post<{ url: string }>("/google/connect").then((r) => r.data.url);
+
+export const finishGoogleConnect = (body: {
+  state: string;
+  code?: string;
+  error?: string;
+}) => api.post("/google/callback", body).then(() => undefined);
+
+export const getGoogleProperties = () =>
+  api
+    .get<{ items: GoogleProperty[] }>("/google/properties")
+    .then((r) => r.data.items);
+
+export const addGoogleProperties = (siteUrls: string[]) =>
+  api
+    .post<{
+      added: { id: number; site_url: string }[];
+      skipped: { site_url: string; reason: string }[];
+    }>("/google/properties", { siteUrls })
+    .then((r) => r.data);
+
+export const disconnectGoogle = () =>
+  api
+    .delete<{ removed: boolean; revoked: boolean }>("/google/connection")
     .then((r) => r.data);

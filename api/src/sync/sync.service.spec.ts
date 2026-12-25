@@ -60,7 +60,9 @@ function makeService(opts: {
     fakeRepo(log) as never,
     fakeRepo(log, opts.runSave) as never,
     opts.gsc as never,
-    { save: async (p: Property) => (saved.push({ ...p }), p) } as never,
+    {
+      saveSyncResult: async (p: Property) => void saved.push({ ...p }),
+    } as never,
     new ConfigService({
       GSC_DIMENSION_BACKFILL_DAYS: '10',
       GSC_APPEARANCE_BACKFILL_DAYS: '2',

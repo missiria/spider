@@ -40,6 +40,31 @@ describe('assertProductionConfig', () => {
     expect(logger.error).not.toHaveBeenCalled();
   });
 
+  it('refuses half a Google sign-in configuration', () => {
+    const base = {
+      NODE_ENV: 'production',
+      JWT_SECRET: 'x'.repeat(40),
+      ADMIN_PASSWORD: 'S0me-long-passphrase!',
+      CORS_ORIGINS: 'https://spider.missiria.dev',
+      INTERNAL_PROXY_SECRET: 'p'.repeat(24),
+      GOOGLE_CLIENT_ID: 'id',
+    };
+    expect(() => assertProductionConfig(base, logger)).toThrow(
+      /GOOGLE_CLIENT_SECRET.*GOOGLE_TOKEN_KEY.*APP_PUBLIC_URL/s,
+    );
+    expect(() =>
+      assertProductionConfig(
+        {
+          ...base,
+          GOOGLE_CLIENT_SECRET: 'secret',
+          GOOGLE_TOKEN_KEY: Buffer.alloc(32, 1).toString('base64'),
+          APP_PUBLIC_URL: 'https://spider.missiria.dev',
+        },
+        logger,
+      ),
+    ).not.toThrow();
+  });
+
   it('only warns outside production', () => {
     expect(() =>
       assertProductionConfig(

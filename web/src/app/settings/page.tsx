@@ -8,6 +8,7 @@ import {
   AlertsSettings,
   WebhooksSettings,
 } from "@/components/IntegrationsSettings";
+import { GoogleConnection } from "@/components/GoogleConnection";
 import { BrandSettings } from "@/components/BrandSettings";
 import { RulesSettings } from "@/components/RulesSettings";
 import { ThemeToggle } from "@/components/ThemeToggle";
@@ -217,6 +218,7 @@ export default function SettingsPage() {
               </dd>
             </dl>
           </Card>
+          <GoogleConnection />
           <Card className="p-6">
             <h2 className="font-medium">Search Console access</h2>
             <dl className="mt-3 grid grid-cols-3 gap-y-2 text-sm">
