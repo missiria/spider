@@ -446,6 +446,46 @@ describe('Spider API (e2e)', () => {
     expect(long.body.lists.gaining.rows).toEqual([]);
     expect(long.body.lists.top.rows[0].state).toBe('no_history');
 
+    // a day without page rows is a gap, unless Google reported zero impressions for it
+    const ds = app.get(DataSource);
+    const gap = day(stored.mx, -half);
+    const pageRows = "property_id = ? AND date = ? AND dimension = 'page'";
+    const comparison = async () =>
+      (await http.get(`${base}?${range}`).set(auth()).expect(200)).body
+        .comparison;
+    const [{ impressions }] = await ds.query(
+      'SELECT impressions FROM daily_metrics WHERE property_id = ? AND date = ?',
+      [propertyId, gap],
+    );
+    const setImpressions = (n: number) =>
+      ds.query(
+        'UPDATE daily_metrics SET impressions = ? WHERE property_id = ? AND date = ?',
+        [n, propertyId, gap],
+      );
+    // park the rows on a date far outside every period, then bring them back
+    await ds.query(
+      `UPDATE dimension_metrics SET date = '2001-01-01' WHERE ${pageRows}`,
+      [propertyId, gap],
+    );
+    try {
+      expect(await comparison()).toMatchObject({
+        complete: false,
+        reason: 'missing_previous',
+        previous_days: half - 1,
+      });
+      await setImpressions(0);
+      expect(await comparison()).toMatchObject({
+        complete: true,
+        previous_days: half,
+      });
+    } finally {
+      await setImpressions(Number(impressions));
+      await ds.query(
+        `UPDATE dimension_metrics SET date = ? WHERE ${pageRows}`,
+        [gap, propertyId, '2001-01-01'],
+      );
+    }
+
     // query drill-down
     const url = 'https://www.puntomira.com/es/prueba-gratis-puntomira/';
     const q = await http

@@ -539,7 +539,7 @@ export class OverviewService {
     }));
   }
 
-  async storedDays(
+  private async storedDays(
     propertyId: number,
     dimension: Dimension,
     period: Period,

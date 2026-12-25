@@ -5,11 +5,13 @@
 - Builds on: ADR-0004 (date × one dimension storage), ADR-0008 (sync coverage), MISS-0216 (link map)
 
 ## Context
+
 The property page listed top pages for the current period only. It did not say which URLs
 explain a change in clicks or where to look next. Search Console's "Your content" card is the
 reference: top pages, gains, losses, then a drill-down.
 
 ## Decision
+
 - **Endpoint** `GET /properties/:id/content` (period + the usual filters, `mode`, `limit`).
   `mode=summary` returns 5 rows for each list (top, gaining, losing, opportunities), the
   biggest gain and loss, both periods, the comparison status and the thresholds in one
@@ -25,7 +27,8 @@ reference: top pages, gains, losses, then a drill-down.
 - **Metrics**: deltas on raw counts; CTR = Σclicks/Σimpressions and its change is shown in
   percentage points; position is impressions-weighted and its delta is current − previous
   (negative = better, worded "better/worse" in the UI).
-- **Completeness rule**: both periods must have a stored page row for every day, and the page
+- **Completeness rule**: every day of both periods must be known (page rows stored, or a daily
+  total of zero impressions, for which Google returns no page rows), and the page
   dimension must not be `unreliableDimensions` (ADR-0008). Otherwise every row is
   `no_history`: no delta, no gaining, losing or opportunities, and a banner says which range is
   missing. Missing coverage must never read as a drop. Page rows are stored for
@@ -41,7 +44,7 @@ reference: top pages, gains, losses, then a drill-down.
   thumbnails are fetched: the row shows a page-type icon guessed from the path, so no remote
   image is loaded into the app.
 - **Query drill-down** `GET /properties/:id/content/queries?url=` is live: query × page is not
-  stored, so two Search Console calls (current and previous period, page *equals* url) run
+  stored, so two Search Console calls (current and previous period, page _equals_ url) run
   only when a row is expanded, cached in memory for 1 h. The URL must belong to the property.
   `query_coverage` = query clicks / stored page clicks; below 90 % it is labelled partial
   (Google hides anonymised queries).
@@ -49,6 +52,7 @@ reference: top pages, gains, losses, then a drill-down.
   describes what moved and says so; it never names a cause.
 
 ## Consequences
+
 - One extra request per property page view; the queries call costs Search Console quota only
   on expansion.
 - Comparisons longer than the stored page history show no change until the dimension backfill

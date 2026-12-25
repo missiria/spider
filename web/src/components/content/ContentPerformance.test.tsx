@@ -177,6 +177,33 @@ describe("ContentPerformance", () => {
     expect(getPageQueries).toHaveBeenCalledWith(3, { days: 28 }, U("pricing/"));
   });
 
+  it("asks again when a row whose queries failed is opened again", async () => {
+    getContent.mockResolvedValue(summary());
+    getPageQueries
+      .mockRejectedValueOnce({
+        response: { data: { message: "Try again in a minute." } },
+      })
+      .mockResolvedValueOnce({
+        queries: [],
+        query_coverage: {
+          current: null,
+          previous: null,
+          partial: false,
+          note: null,
+        },
+      });
+    render(<ContentPerformance {...props()} />);
+    const row = (await screen.findByText("Pricing")).closest("button")!;
+    fireEvent.click(row);
+    await screen.findByText("Try again in a minute.");
+    fireEvent.click(row); // closing asks nothing
+    expect(getPageQueries).toHaveBeenCalledTimes(1);
+    fireEvent.click(row);
+    expect(await screen.findByText(/returned no query/)).toBeTruthy();
+    expect(screen.queryByText("Try again in a minute.")).toBeNull();
+    expect(getPageQueries).toHaveBeenCalledTimes(2);
+  });
+
   it("links to the page filter and the internal link map with the URL", async () => {
     getContent.mockResolvedValue(summary());
     getPageQueries.mockResolvedValue({

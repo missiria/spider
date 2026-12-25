@@ -76,6 +76,23 @@ export function titleMap(snapshot: LinkMap['snapshot'] | null | undefined) {
   return titles;
 }
 
+/**
+ * Is this stored page URL part of the property? Search Console reports URLs with fragments
+ * (#section) and tracking parameters, which the crawler's normalisation would strip or refuse,
+ * so only scheme, host and path are checked and the URL itself is used as reported.
+ */
+export function inProperty(siteUrl: string, raw: string): boolean {
+  if (raw.length > 2048) return false;
+  try {
+    const u = new URL(raw);
+    u.hash = '';
+    u.search = '';
+    return scope(siteUrl).internal(u.href) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
 interface Context {
   period: Period;
   previousPeriod: Period;
@@ -98,11 +115,31 @@ export class ContentService {
     private readonly dims: Repository<DimensionMetric>,
   ) {}
 
+  /**
+   * Days of the period whose page data is known: days with page rows, plus days Google itself
+   * reports with zero impressions. Search Console returns no page rows for those, so they are
+   * real zeros and not a gap. A day without any daily total stays missing.
+   */
+  private async knownDays(propertyId: number, period: Period) {
+    const args = [propertyId, period.start, period.end];
+    const [row] = await this.dims.query<{ n: string }[]>(
+      `SELECT COUNT(*) n FROM (
+         SELECT date FROM dimension_metrics
+          WHERE property_id = ? AND dimension = 'page' AND date BETWEEN ? AND ?
+         UNION
+         SELECT date FROM daily_metrics
+          WHERE property_id = ? AND date BETWEEN ? AND ? AND impressions = 0
+       ) d`,
+      [...args, ...args],
+    );
+    return Number(row?.n ?? 0);
+  }
+
   private async context(property: Property, period: Period): Promise<Context> {
     const prev = previousPeriod(period);
     const [currentDays, previousDays] = await Promise.all([
-      this.overview.storedDays(property.id, 'page', period),
-      this.overview.storedDays(property.id, 'page', prev),
+      this.knownDays(property.id, period),
+      this.knownDays(property.id, prev),
     ]);
     const unreliable = unreliableDimensions(
       parseCoverage(property.coverage),
@@ -256,8 +293,7 @@ export class ContentService {
 
   /** Queries contributing most to a page's change (live GSC, cached 1 h). */
   async queries(property: Property, url: string | undefined, q: PeriodQuery) {
-    const { internal } = scope(property.site_url);
-    if (!url || url.length > 2048 || internal(url) !== url)
+    if (!url || !inProperty(property.site_url, url))
       throw new BadRequestException('url must be a full URL of this property');
     const period = resolvePeriod(q);
     const key = JSON.stringify([property.id, url, period]);

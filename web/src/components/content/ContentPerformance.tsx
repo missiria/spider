@@ -362,8 +362,10 @@ export function ContentPerformance({
 
   const toggle = useCallback(
     (url: string, forceOpen = false) => {
-      setOpenRow(open === url && !forceOpen ? null : { key, url });
-      if (queries[url]) return;
+      const closing = open === url && !forceOpen;
+      setOpenRow(closing ? null : { key, url });
+      // a failed load is asked again the next time the row opens
+      if (closing || (queries[url] && !queries[url].error)) return;
       const forKey = key;
       setQuery(forKey, url, {});
       getPageQueries(id, params, url)
