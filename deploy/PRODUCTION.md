@@ -57,9 +57,9 @@ sync-health summary.
 
 ## Backups
 
-- Nightly dump (cron on the VPS, 03:30):
-  `mysqldump --single-transaction pro_spider_app_db | gzip > /var/backups/spider/spider-$(date +%F).sql.gz`
-  keep 14 days (`find /var/backups/spider -mtime +14 -delete`).
+- Nightly dump with `deploy/backup.sh` into `/var/backups/spider`, readable by root only, kept 14 days.
+  Install once as `/etc/cron.d/spider-backup`:
+  `30 3 * * * root /var/www/MISSIRIA/apps/spider-app/deploy/backup.sh >> /var/log/spider-backup.log 2>&1`
 - `deploy/env/*.env` and the service-account key are **not** in git: keep a copy in the
   operator's password manager.
 - Restore: `gunzip < dump.sql.gz | mysql pro_spider_app_db`, then `npm run db:migrate`.

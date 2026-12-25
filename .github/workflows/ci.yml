@@ -32,6 +32,10 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
+      # mysql2 >= 3.2x refuses caching_sha2_password without TLS or an explicit opt-in (MISS-0095).
+      # Only this throwaway database changes: the app keeps the safe driver default.
+      - name: Let the test user log in without a public key exchange
+        run: mysql -h 127.0.0.1 -P 3403 -uroot -proot -e "ALTER USER 'missiria'@'%' IDENTIFIED WITH mysql_native_password BY 'spider_Db!2026'"
       - name: API integration tests (real MySQL, GSC fixtures)
         working-directory: api
         env:
