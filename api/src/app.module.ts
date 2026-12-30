@@ -31,6 +31,7 @@ import { UsersModule } from './users/users.module';
 import { ViewsModule } from './views/views.module';
 import { requestContextMiddleware } from './workspaces/request-context';
 import { WorkspacesModule } from './workspaces/workspaces.module';
+import { dbConnectionOptions } from './database/db-connection';
 
 @Module({
   imports: [
@@ -41,8 +42,7 @@ import { WorkspacesModule } from './workspaces/workspaces.module';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 300 }]),
     TypeOrmModule.forRoot({
       type: 'mysql',
-      host: process.env.DB_HOST ?? 'localhost',
-      port: Number.parseInt(process.env.DB_PORT ?? '3306', 10),
+      ...dbConnectionOptions(),
       username: process.env.DB_USERNAME,
       password: process.env.DB_PASSWORD,
       database: process.env.DB_DATABASE,
