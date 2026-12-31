@@ -144,15 +144,15 @@ describe('rules engine', () => {
     expect(c[0].title).toMatch(/^Possible cannibalization/);
   });
 
-  it('ignores "jump to section" addresses (#fragment) in every page rule', () => {
+  it('counts "jump to section" addresses (#fragment) into their page (MITP-2015)', () => {
     const guide = 'https://www.example.com/guide/';
     const frag = `${guide}#51-check-the-url`;
     const f = evaluate(
       base({
         pages: {
-          // the section link vanished and had a low CTR before; the page is fine
-          current: [t(guide, 50, 1000, 4), t(`${guide}#intro`, 0, 900, 3)],
-          previous: [t(guide, 50, 1000, 4), t(frag, 0, 369, 5)],
+          // a section link vanished and another appeared: the page total is what counts
+          current: [t(guide, 50, 1000, 4), t(`${guide}#intro`, 10, 400, 3)],
+          previous: [t(guide, 50, 1000, 4), t(frag, 10, 369, 5)],
         },
         queryPages: [
           {
@@ -173,8 +173,49 @@ describe('rules engine', () => {
       }),
       DEFAULT_RULES,
     );
+    // no finding is keyed on a section address, and the page did not drop (1400 vs 1369)
     expect(f.filter((x) => x.key_text.includes('#'))).toEqual([]);
+    expect(f.filter((x) => x.rule.endsWith('_drop'))).toEqual([]);
+    // page and its own section link are one URL, not two competing pages
     expect(f.find((x) => x.rule === 'cannibalization')).toBeUndefined();
+  });
+
+  it('measures a real drop on the page total, section links included (MITP-2015)', () => {
+    const guide = 'https://www.example.com/guide/';
+    const f = evaluate(
+      base({
+        pages: {
+          current: [t(guide, 20, 500, 4)],
+          previous: [t(guide, 50, 1000, 4), t(`${guide}#a`, 10, 600, 5)],
+        },
+      }),
+      DEFAULT_RULES,
+    );
+    const drop = f.find((x) => x.rule === 'impressions_drop');
+    expect(drop?.key_text).toBe(guide);
+    expect(
+      (drop?.evidence.previous as { impressions: number }).impressions,
+    ).toBe(1600);
+  });
+
+  it('gives a page and its section addresses the same fingerprint (MITP-2015)', () => {
+    const a = fingerprint(7, {
+      rule: 'impressions_drop',
+      subject: 'page',
+      key_text: 'https://www.example.com/guide/',
+    });
+    const b = fingerprint(7, {
+      rule: 'impressions_drop',
+      subject: 'page',
+      key_text: 'https://www.example.com/guide/#12-why',
+    });
+    expect(b).toBe(a);
+    // a query containing "#" is a different thing and keeps its own identity
+    expect(
+      fingerprint(7, { rule: 'low_ctr', subject: 'query', key_text: 'c#' }),
+    ).not.toBe(
+      fingerprint(7, { rule: 'low_ctr', subject: 'query', key_text: 'c' }),
+    );
   });
 
   it('fingerprints are stable per rule/property/subject/key', () => {

@@ -15,7 +15,11 @@ import { SchedulerRegistry } from '@nestjs/schedule';
 import { getStorageToken } from '@nestjs/throttler';
 import { createHash, createHmac } from 'node:crypto';
 import * as nodeHttp from 'node:http';
+import { AddOpportunityObservations1798700000000 } from '../src/database/migrations/1798700000000-AddOpportunityObservations';
 import { MailerService } from '../src/integrations/mailer.service';
+import { OpportunitiesService } from '../src/opportunities/opportunities.service';
+import { DEFAULT_RULES } from '../src/opportunities/rules.config';
+import { Finding, fingerprint } from '../src/opportunities/rules.engine';
 import { jpegHeader, solidPng } from '../src/testing/images.helper-spec';
 import { zip } from '../src/testing/zip.helper-spec';
 
@@ -50,6 +54,33 @@ const { RemeasureService } = require('../src/opportunities/remeasure.service');
 
 describe('Spider API (e2e)', () => {
   afterEach(() => jest.useRealTimers()); // a test that pins Date never leaks it
+
+  /**
+   * The scan compares the last weeks before "today" and the GSC fixtures stop on 2026-10-12:
+   * a scan test pins today to the fixtures (as MISS-0173 does for the sync), faking Date only
+   * so HTTP, timers and the database driver keep running for real.
+   */
+  const SCAN_TODAY = '2026-10-15';
+  const pinTodayToFixtures = () =>
+    jest.useFakeTimers({
+      now: new Date(`${SCAN_TODAY}T12:00:00Z`).getTime(),
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'requestAnimationFrame',
+        'cancelAnimationFrame',
+        'requestIdleCallback',
+        'cancelIdleCallback',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
   let app: INestApplication;
   let http: ReturnType<typeof request>;
   let token = '';
@@ -382,6 +413,7 @@ describe('Spider API (e2e)', () => {
   });
 
   it('opportunities: scan, dedupe, tracking with audit history', async () => {
+    pinTodayToFixtures();
     const first = await http
       .post('/opportunities/scan')
       .set(auth())
@@ -560,12 +592,13 @@ describe('Spider API (e2e)', () => {
       .expect(200);
     expect(upd.body.events.map((e: { type: string }) => e.type)).toEqual([
       'created',
-      'evidence_updated',
       'status',
       'priority',
       'due_date',
       'note',
     ]);
+    // MITP-2015: a re-run the same day is the day's observation, not one more history line
+    expect(upd.body.observations).toHaveLength(1);
     await http
       .patch(`/opportunities/${id}`)
       .set(auth())
@@ -647,7 +680,382 @@ describe('Spider API (e2e)', () => {
     expect(rules.body.low_ctr.enabled).toBe(false);
   });
 
+  it('opportunities (MITP-2015): one record per issue, daily observations, episodes, concurrent runs, merged duplicates', async () => {
+    pinTodayToFixtures();
+    const ds = app.get(DataSource);
+    const svc = app.get(OpportunitiesService);
+    const scan = async () =>
+      (await http.post('/opportunities/scan').set(auth()).expect(200)).body;
+    const detail = async (oid: number) =>
+      (await http.get(`/opportunities/${oid}`).set(auth()).expect(200)).body;
+    const total = async () =>
+      Number((await ds.query('SELECT COUNT(*) n FROM opportunities'))[0].n);
+
+    // an open card the scan detects today (cards of earlier tests may not be detected any more)
+    const probe = await scan();
+    expect(probe.created).toBe(0);
+    const [seen] = await ds.query(
+      "SELECT o.id FROM opportunity_observations ob JOIN opportunities o ON o.id = ob.opportunity_id WHERE ob.scan_id = ? AND o.status = 'open' ORDER BY o.id LIMIT 1",
+      [probe.scan_id],
+    );
+    expect(seen).toBeTruthy();
+    const id = Number(seen.id);
+    const list = await http
+      .get('/opportunities?status=active')
+      .set(auth())
+      .expect(200);
+    const target = list.body.items.find((o: { id: number }) => o.id === id);
+    expect(target.observations_count).toBe(1);
+    const before = await total();
+
+    // manual triage, to prove later scans never reset it
+    const me = (await http.get('/auth/me').set(auth()).expect(200)).body.id;
+    await http
+      .patch(`/opportunities/${id}`)
+      .set(auth())
+      .send({
+        status: 'in_progress',
+        priority: target.priority === 'high' ? 'low' : 'high',
+        assignee_id: me,
+        due_date: '2027-02-01',
+        note: 'keep me',
+      })
+      .expect(200);
+    const triaged = await detail(id);
+    expect(triaged.requested_id).toBe(id);
+    expect(triaged.observations).toHaveLength(1);
+    expect(triaged.observations[0]).toMatchObject({ episode: 1 });
+    expect(triaged.observations[0].metrics).toBeTruthy();
+    expect(triaged.episodes).toHaveLength(1);
+
+    // same scan again, same day: no new card, still one observation
+    const again = await scan();
+    expect(again.created).toBe(0);
+    expect(again.new_items).toEqual([]);
+    expect((await detail(id)).observations).toHaveLength(1);
+
+    // a new-day scan: yesterday's observation stays, today's is added, same episode
+    await ds.query(
+      'UPDATE opportunity_observations SET observed_on = DATE_SUB(observed_on, INTERVAL 1 DAY) WHERE opportunity_id = ?',
+      [id],
+    );
+    const nextDay = await scan();
+    expect(nextDay.created).toBe(0);
+    expect(nextDay.new_items).toEqual([]);
+    const twoDays = await detail(id);
+    expect(
+      twoDays.observations.map((o: { episode: number }) => o.episode),
+    ).toEqual([1, 1]);
+    expect(
+      twoDays.observations[0].observed_on < twoDays.observations[1].observed_on,
+    ).toBe(true);
+    expect(await total()).toBe(before);
+
+    // resolved, then recurring: not detected for 30 days, detected again → episode 2, same card
+    await ds.query(
+      'UPDATE opportunity_observations SET observed_on = DATE_SUB(observed_on, INTERVAL 30 DAY) WHERE opportunity_id = ? AND observed_on < ?',
+      [id, SCAN_TODAY],
+    );
+    await ds.query(
+      'DELETE FROM opportunity_observations WHERE opportunity_id = ? AND observed_on >= ?',
+      [id, SCAN_TODAY],
+    );
+    const recurring = await scan();
+    expect(recurring.created).toBe(0);
+    expect(recurring.new_items).toEqual([]);
+    const back = await detail(id);
+    expect(back.observations.at(-1)).toMatchObject({ episode: 2 });
+    expect(back.episodes.map((e: { episode: number }) => e.episode)).toEqual([
+      1, 2,
+    ]);
+    expect(
+      back.events.filter((e: { type: string }) => e.type === 'episode_started'),
+    ).toHaveLength(1);
+    // a second scan the same day does not open a third episode
+    await scan();
+    const settled = await detail(id);
+    expect(settled.episodes).toHaveLength(2);
+    expect(
+      settled.events.filter(
+        (e: { type: string }) => e.type === 'episode_started',
+      ),
+    ).toHaveLength(1);
+    // triage untouched by all those scans
+    expect(settled).toMatchObject({
+      status: 'in_progress',
+      priority: triaged.priority,
+      assignee_id: me,
+      due_date: '2027-02-01',
+    });
+    expect(
+      settled.events.some(
+        (e: { type: string; payload: { text?: string } }) =>
+          e.type === 'note' && e.payload.text === 'keep me',
+      ),
+    ).toBe(true);
+    expect(
+      settled.events.some(
+        (e: { type: string }) => e.type === 'evidence_updated',
+      ),
+    ).toBe(false);
+    expect(await total()).toBe(before);
+
+    // ---- concurrent runs + "#section" addresses: one record -----------------
+    const row = (
+      await ds.query('SELECT * FROM opportunities WHERE id = ?', [id])
+    )[0];
+    const property = await ds
+      .getRepository('Property')
+      .findOneByOrFail({ id: row.property_id });
+    const page = 'https://example.com/mitp-2015/guide/';
+    const finding = (key: string, score: number): Finding => ({
+      rule: 'impressions_drop',
+      subject: 'page',
+      key_text: key,
+      score,
+      confidence: 'medium',
+      title: `Possible visibility drop (${score})`,
+      reason: 'r',
+      suggested_action: 's',
+      evidence: {
+        period: { start: '2026-12-01', end: '2026-12-28' },
+        current: { clicks: 1, impressions: 10 },
+        previous: { clicks: 5, impressions: 400 },
+      },
+    });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any, @typescript-eslint/no-unsafe-assignment
+    const persist = (svc as any).persist.bind(svc) as (
+      ws: number,
+      p: unknown,
+      f: Finding[],
+      cfg: typeof DEFAULT_RULES,
+      scanId: string | null,
+    ) => Promise<{ created: number; updated: number }>;
+    const runs = await Promise.all(
+      [`${page}#a`, `${page}#b`, page, `${page}#a`].map((key, i) =>
+        persist(
+          row.workspace_id,
+          property,
+          [finding(key, 50 + i)],
+          DEFAULT_RULES,
+          null,
+        ),
+      ),
+    );
+    expect(runs.reduce((n, r) => n + r.created, 0)).toBe(1);
+    const fp = fingerprint(row.property_id, finding(page, 0));
+    const made = await ds.query(
+      'SELECT id, key_text FROM opportunities WHERE fingerprint = ? OR key_text LIKE ?',
+      [fp, `${page}%`],
+    );
+    expect(made).toHaveLength(1);
+    expect(made[0].key_text).toBe(page);
+    expect(
+      Number(
+        (
+          await ds.query(
+            'SELECT COUNT(*) n FROM opportunity_observations WHERE opportunity_id = ?',
+            [made[0].id],
+          )
+        )[0].n,
+      ),
+    ).toBe(1);
+    // a genuinely different page, query or rule still gets its own record
+    const others = await persist(
+      row.workspace_id,
+      property,
+      [
+        finding('https://example.com/mitp-2015/other/', 40),
+        { ...finding(page, 40), rule: 'clicks_drop' },
+        {
+          ...finding('mitp 2015 query', 40),
+          rule: 'low_ctr',
+          subject: 'query',
+        },
+      ],
+      DEFAULT_RULES,
+      null,
+    );
+    expect(others.created).toBe(3);
+    await ds.query(
+      "DELETE FROM opportunities WHERE key_text LIKE 'https://example.com/mitp-2015/%' OR key_text = 'mitp 2015 query'",
+    );
+    expect(await total()).toBe(before);
+
+    // ---- migration of existing duplicates ------------------------------------
+    // three cards of one page as older builds stored them: the page and two "#section" addresses
+    const legacy = 'https://example.com/mitp-2015/legacy/';
+    const seed = async (
+      key: string,
+      firstSeen: string,
+      lastSeen: string,
+      extra = '',
+    ) => {
+      const res = await ds.query(
+        `INSERT INTO opportunities (workspace_id, property_id, rule, subject, key_text, fingerprint, status, priority, score, confidence, title, reason, suggested_action, evidence, first_seen_at, last_seen_at${extra ? ', assignee_id' : ''})
+         VALUES (?, ?, 'impressions_drop', 'page', ?, MD5(?), 'open', 'medium', 72, 'medium', 'Possible visibility drop: impressions −100% (369 → 0)', 'r', 's', ?, ?, ?${extra ? ', ?' : ''})`,
+        [
+          row.workspace_id,
+          row.property_id,
+          key,
+          `impressions_drop|${row.property_id}|page|${key}`,
+          JSON.stringify({
+            period: { start: '2026-11-03', end: '2026-11-30' },
+            current: { impressions: 0 },
+            previous: { impressions: 369 },
+          }),
+          firstSeen,
+          lastSeen,
+          ...(extra ? [me] : []),
+        ],
+      );
+      return Number(res.insertId);
+    };
+    const event = (oid: number, type: string, payload: object, at: string) =>
+      ds.query(
+        'INSERT INTO opportunity_events (opportunity_id, user_id, type, payload, created_at) VALUES (?, NULL, ?, ?, ?)',
+        [oid, type, JSON.stringify(payload), at],
+      );
+    const a = await seed(
+      `${legacy}#11-definition`,
+      '2026-10-24 07:30:00',
+      '2026-11-30 07:30:00',
+    );
+    const b = await seed(
+      `${legacy}#12-why`,
+      '2026-10-25 07:30:00',
+      '2026-11-29 07:30:00',
+      'assignee',
+    );
+    const c = await seed(legacy, '2026-12-08 07:30:00', '2026-12-30 07:30:00');
+    await event(
+      a,
+      'created',
+      { score: 72, title: 'A day 1' },
+      '2026-10-24 07:30:00',
+    );
+    await event(
+      a,
+      'evidence_updated',
+      { score: 70, title: 'A day 2' },
+      '2026-10-25 07:30:00',
+    );
+    await event(
+      a,
+      'note',
+      { text: 'note on the old card' },
+      '2026-10-26 09:00:00',
+    );
+    await event(
+      b,
+      'created',
+      { score: 72, title: 'B day 1' },
+      '2026-10-25 07:30:00',
+    );
+    await event(
+      b,
+      'evidence_updated',
+      { score: 71, title: 'B day 2' },
+      '2026-10-26 07:30:00',
+    );
+    await event(
+      c,
+      'created',
+      { score: 56, title: 'C day 1' },
+      '2026-12-08 07:30:00',
+    );
+    await event(
+      c,
+      'evidence_updated',
+      { score: 57, title: 'C day 2' },
+      '2026-12-09 07:30:00',
+    );
+
+    const migration = new AddOpportunityObservations1798700000000();
+    const qr = ds.createQueryRunner();
+    try {
+      await migration.down(qr);
+      await migration.up(qr);
+    } finally {
+      await qr.release();
+    }
+
+    // one card left, keyed on the page, with the whole history
+    const left = await ds.query(
+      'SELECT id, key_text, fingerprint, assignee_id, first_seen_at FROM opportunities WHERE key_text LIKE ?',
+      [`${legacy}%`],
+    );
+    expect(left).toHaveLength(1);
+    expect(left[0]).toMatchObject({
+      id: c,
+      key_text: legacy,
+      fingerprint: fingerprint(row.property_id, finding(legacy, 0)),
+      assignee_id: me, // the old card's assignee is not lost
+    });
+    expect(new Date(left[0].first_seen_at).toISOString().slice(0, 10)).toBe(
+      '2026-10-24',
+    );
+    const merged = await detail(c);
+    expect(merged.merged_from.map((m: { old_id: number }) => m.old_id)).toEqual(
+      [a, b],
+    );
+    expect(
+      merged.observations.map((o: { observed_on: string }) => o.observed_on),
+    ).toEqual([
+      '2026-10-24',
+      '2026-10-25',
+      '2026-10-26',
+      '2026-12-08',
+      '2026-12-09',
+    ]);
+    // only the latest scan ever stored its metrics
+    expect(merged.observations.at(-1).metrics).toBeTruthy();
+    expect(merged.observations[0].metrics).toBeNull();
+    // October and December are two episodes of the same issue
+    expect(
+      merged.episodes.map((e: { observations: number }) => e.observations),
+    ).toEqual([3, 2]);
+    expect(
+      merged.events.some(
+        (e: { type: string; payload: { text?: string } }) =>
+          e.type === 'note' && e.payload.text === 'note on the old card',
+      ),
+    ).toBe(true);
+    expect(
+      merged.events.filter((e: { type: string }) => e.type === 'merged'),
+    ).toHaveLength(2);
+    // links to the old cards resolve to the canonical record, for reads and writes
+    const viaOld = await detail(a);
+    expect(viaOld).toMatchObject({ id: c, requested_id: a });
+    const noted = await http
+      .patch(`/opportunities/${b}`)
+      .set(auth())
+      .send({ note: 'written through the old link' })
+      .expect(200);
+    expect(noted.body.id).toBe(c);
+    const snapshot = await ds.query(
+      'SELECT snapshot FROM opportunity_merges WHERE old_id = ?',
+      [a],
+    );
+    expect(JSON.parse(snapshot[0].snapshot).key_text).toBe(
+      `${legacy}#11-definition`,
+    );
+    // the tracked card kept its own history through the re-run of the migration
+    const kept = await detail(id);
+    expect(kept.status).toBe('in_progress');
+    expect(kept.observations.length).toBeGreaterThanOrEqual(1);
+    // unknown ids are still unknown
+    await http.get('/opportunities/99999999').set(auth()).expect(404);
+
+    await ds.query('DELETE FROM opportunity_merges WHERE canonical_id = ?', [
+      c,
+    ]);
+    await ds.query('DELETE FROM opportunities WHERE id = ?', [c]);
+    expect(await total()).toBe(before);
+  });
+
   it('re-measure (MISS-0207): monitoring status, planned day, scan guard, cron verdict exactly once', async () => {
+    pinTodayToFixtures();
     const ds = app.get(DataSource);
     const iso = (d: Date) => d.toISOString().slice(0, 10);
     const active = await http

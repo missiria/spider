@@ -55,6 +55,8 @@ export interface RuleConfig {
   };
   /** a done item re-triggers only if the finding comes back this many days after completion */
   regression_days: number;
+  /** MITP-2015: a finding not detected for more than this many days starts a new episode when it returns */
+  episode_gap_days: number;
 }
 
 export const DEFAULT_RULES: RuleConfig = {
@@ -89,6 +91,7 @@ export const DEFAULT_RULES: RuleConfig = {
   not_indexed_reason: { enabled: true, min_pages: 1 },
   indexing_persistent: { enabled: true, min_imports: 3, min_pages: 1 },
   regression_days: 14,
+  episode_gap_days: 7,
 };
 
 /** Deep-merge a stored partial over the defaults, ignoring unknown keys and bad types. */
@@ -110,6 +113,12 @@ export function mergeRules(partial: unknown): RuleConfig {
     p.regression_days <= 365
   )
     out.regression_days = Math.round(p.regression_days);
+  if (
+    typeof p.episode_gap_days === 'number' &&
+    p.episode_gap_days >= 1 &&
+    p.episode_gap_days <= 365
+  )
+    out.episode_gap_days = Math.round(p.episode_gap_days);
   for (const rule of [
     'clicks_drop',
     'impressions_drop',

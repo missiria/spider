@@ -8,7 +8,7 @@ import { Button, Card, Spinner } from "./ui";
 
 type NumField = { label: string; hint?: string; step?: number; pct?: boolean };
 
-const FIELDS: Record<keyof Omit<RuleConfig, "window_days" | "regression_days">, { title: string; blurb: string; fields: Record<string, NumField> }> = {
+const FIELDS: Record<keyof Omit<RuleConfig, "window_days" | "regression_days" | "episode_gap_days">, { title: string; blurb: string; fields: Record<string, NumField> }> = {
   clicks_drop: {
     title: "Clicks drop",
     blurb: "Property or page whose clicks fell versus the previous window.",
@@ -104,6 +104,10 @@ export function RulesSettings() {
           <label className="block text-sm">
             <span className="text-muted">Regression window after completion (days)</span>
             <input type="number" min={0} max={365} value={rules.regression_days} onChange={(e) => setRules({ ...rules, regression_days: Number(e.target.value) })} className="mt-1 w-full rounded-md border border-border px-3 py-2 outline-none focus:border-primary" />
+          </label>
+          <label className="block text-sm">
+            <span className="text-muted">New episode after this many days without detection</span>
+            <input type="number" min={1} max={365} value={rules.episode_gap_days ?? 7} onChange={(e) => setRules({ ...rules, episode_gap_days: Number(e.target.value) })} className="mt-1 w-full rounded-md border border-border px-3 py-2 outline-none focus:border-primary" />
           </label>
         </div>
         <div className="grid gap-4 md:grid-cols-2">

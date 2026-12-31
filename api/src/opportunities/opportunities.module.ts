@@ -11,6 +11,8 @@ import { WorkspaceMember } from '../workspaces/entities/workspace-member.entity'
 import { WorkspacesModule } from '../workspaces/workspaces.module';
 import { OpportunityDigestDelivery } from './entities/opportunity-digest-delivery.entity';
 import { OpportunityEvent } from './entities/opportunity-event.entity';
+import { OpportunityMerge } from './entities/opportunity-merge.entity';
+import { OpportunityObservation } from './entities/opportunity-observation.entity';
 import { OpportunityRulesConfig } from './entities/opportunity-rules.entity';
 import { Opportunity } from './entities/opportunity.entity';
 import { OpportunitiesController } from './opportunities.controller';
@@ -25,6 +27,8 @@ import { RemeasureService } from './remeasure.service';
     TypeOrmModule.forFeature([
       Opportunity,
       OpportunityEvent,
+      OpportunityObservation,
+      OpportunityMerge,
       OpportunityRulesConfig,
       DailyMetric,
       DimensionMetric,
