@@ -144,6 +144,39 @@ describe('rules engine', () => {
     expect(c[0].title).toMatch(/^Possible cannibalization/);
   });
 
+  it('ignores "jump to section" addresses (#fragment) in every page rule', () => {
+    const guide = 'https://www.example.com/guide/';
+    const frag = `${guide}#51-check-the-url`;
+    const f = evaluate(
+      base({
+        pages: {
+          // the section link vanished and had a low CTR before; the page is fine
+          current: [t(guide, 50, 1000, 4), t(`${guide}#intro`, 0, 900, 3)],
+          previous: [t(guide, 50, 1000, 4), t(frag, 0, 369, 5)],
+        },
+        queryPages: [
+          {
+            query: 'epg guide',
+            page: guide,
+            clicks: 5,
+            impressions: 400,
+            position: 4,
+          },
+          {
+            query: 'epg guide',
+            page: frag,
+            clicks: 0,
+            impressions: 400,
+            position: 5,
+          },
+        ],
+      }),
+      DEFAULT_RULES,
+    );
+    expect(f.filter((x) => x.key_text.includes('#'))).toEqual([]);
+    expect(f.find((x) => x.rule === 'cannibalization')).toBeUndefined();
+  });
+
   it('fingerprints are stable per rule/property/subject/key', () => {
     const a = fingerprint(4, {
       rule: 'low_ctr',

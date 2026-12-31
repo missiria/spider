@@ -57,7 +57,23 @@ export function priorityFromScore(score: number): OpportunityPriority {
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
-export function evaluate(input: ScanInput, cfg: RuleConfig): Finding[] {
+/**
+ * Search Console reports "jump to section" links (address + #fragment) as
+ * rows of their own. They are not pages: Google shows and drops them at will
+ * while the page itself stays indexed, so they only produce false alarms
+ * (MITP-1839). Rules never look at them.
+ */
+export const isFragmentUrl = (url: string): boolean => url.includes('#');
+
+export function evaluate(raw: ScanInput, cfg: RuleConfig): Finding[] {
+  const input: ScanInput = {
+    ...raw,
+    pages: {
+      current: raw.pages.current.filter((p) => !isFragmentUrl(p.key)),
+      previous: raw.pages.previous.filter((p) => !isFragmentUrl(p.key)),
+    },
+    queryPages: raw.queryPages.filter((r) => !isFragmentUrl(r.page)),
+  };
   const out: Finding[] = [];
   const base = { period: input.period, previous: input.previous };
 
