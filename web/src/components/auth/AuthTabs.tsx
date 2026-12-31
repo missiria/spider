@@ -3,12 +3,24 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 
+/**
+ * Query string both tabs carry: `next`, and `add=1` so the "Add another account" flow
+ * (YITP-0674) survives a switch between Sign in and Create account.
+ */
+export function authTabQuery(params: { get(name: string): string | null }) {
+  const out = new URLSearchParams();
+  if (params.get("add") === "1") out.set("add", "1");
+  const next = params.get("next");
+  if (next) out.set("next", next);
+  const q = out.toString();
+  return q ? `?${q}` : "";
+}
+
 /** Sign in / Create account switch; the indicator slides because the layout persists. */
 export function AuthTabs() {
   const pathname = usePathname();
   const params = useSearchParams();
-  const next = params.get("next");
-  const q = next ? `?next=${encodeURIComponent(next)}` : "";
+  const q = authTabQuery(params);
   const register = pathname.startsWith("/register");
   const tab =
     "relative z-10 flex-1 rounded-md py-1.5 text-center text-sm font-medium transition-colors";

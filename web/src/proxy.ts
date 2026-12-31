@@ -28,8 +28,10 @@ export function proxy(req: NextRequest) {
   }
   // emailed links stay reachable while signed in (the reset signs every session out anyway)
   // MISS-0206: "Add another account" opens the login page without signing anyone out
+  // YITP-0674: the same flow can create a new account, so /register?add=1 stays open too
   const addingAccount =
-    pathname === "/login" && req.nextUrl.searchParams.get("add") === "1";
+    (pathname === "/login" || pathname === "/register") &&
+    req.nextUrl.searchParams.get("add") === "1";
   if (
     token &&
     isPublic &&

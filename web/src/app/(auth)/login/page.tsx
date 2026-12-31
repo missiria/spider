@@ -107,7 +107,7 @@ function LoginForm() {
 
   return (
     <>
-      {!adding && <AuthTabs />}
+      <AuthTabs />
       <h1 className="text-2xl font-semibold tracking-tight">
         {adding ? "Add another account" : "Welcome back"}
       </h1>
