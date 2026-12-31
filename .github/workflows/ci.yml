@@ -32,6 +32,12 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
+      # mysql2 >= 3.27 refuses the caching_sha2_password key exchange over plain TCP (no TLS),
+      # so every integration test failed at connect. The test account uses the native plugin.
+      - name: Let the test account log in over plain TCP
+        run: >-
+          mysql -h 127.0.0.1 -P 3403 -uroot -proot -e
+          "ALTER USER 'missiria'@'%' IDENTIFIED WITH mysql_native_password BY 'spider_Db!2026'"
       - name: API integration tests (real MySQL, GSC fixtures)
         working-directory: api
         env:
