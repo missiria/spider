@@ -303,6 +303,8 @@ export interface Opportunity {
   dismissed_at: string | null;
   first_seen_at: string;
   last_seen_at: string;
+  /** MITP-2015: days on which a scan detected it (list items) */
+  observations_count?: number;
 }
 
 export interface OpportunityEvent {
@@ -318,7 +320,9 @@ export interface OpportunityEvent {
     | "note"
     | "ai_prompt_copied"
     | "remeasure_scheduled"
-    | "remeasured";
+    | "remeasured"
+    | "merged"
+    | "episode_started";
   payload: Record<string, unknown> | null;
   created_at: string;
 }
@@ -335,9 +339,46 @@ export interface OpportunityImpact {
   note: string | null;
 }
 
+/** What one scan measured for an opportunity on one day (MITP-2015). */
+export interface OpportunityObservation {
+  id: number;
+  scan_id: string | null;
+  observed_on: string;
+  period_start: string | null;
+  period_end: string | null;
+  score: number;
+  confidence: "low" | "medium" | "high";
+  title: string;
+  /** 1-based; a finding that returns after a gap starts a new episode */
+  episode: number;
+  /** evidence of that scan; null for days before scans stored it */
+  metrics: Record<string, unknown> | null;
+}
+
+export interface OpportunityEpisode {
+  episode: number;
+  first_observed_on: string;
+  last_observed_on: string;
+  observations: number;
+}
+
+/** A duplicate card that was merged into this one (MITP-2015). */
+export interface OpportunityMergedFrom {
+  old_id: number;
+  old_key_text: string;
+  old_status: string;
+  merged_at: string;
+}
+
 export interface OpportunityDetail extends Opportunity {
   events: OpportunityEvent[];
   impact: OpportunityImpact | null;
+  /** MITP-2015: the id asked for; differs from `id` when that card was merged */
+  requested_id?: number;
+  /** chronological, the last one is the latest scan */
+  observations?: OpportunityObservation[];
+  episodes?: OpportunityEpisode[];
+  merged_from?: OpportunityMergedFrom[];
 }
 
 /** One opportunity a manual scan created (MISS-0203). */
@@ -444,6 +485,8 @@ export interface RuleConfig {
     min_pages: number;
   };
   regression_days: number;
+  /** MITP-2015: days without detection after which a returning finding is a new episode */
+  episode_gap_days: number;
 }
 
 export type ReportSection =

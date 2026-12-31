@@ -19,7 +19,10 @@ export type OpportunityEventType =
   | 'note'
   | 'ai_prompt_copied'
   | 'remeasure_scheduled'
-  | 'remeasured';
+  | 'remeasured'
+  // MITP-2015
+  | 'merged'
+  | 'episode_started';
 
 /** Append-only audit history; completed and dismissed items keep every event. */
 @Entity('opportunity_events')
@@ -52,11 +55,13 @@ export class OpportunityEvent {
       'ai_prompt_copied',
       'remeasure_scheduled',
       'remeasured',
+      'merged',
+      'episode_started',
     ],
   })
   type: OpportunityEventType;
 
-  /** JSON: { from, to } for field changes, { text } for notes, { score, summary } for evidence, { variant, lang } for ai_prompt_copied, { from, to } for remeasure_scheduled, { verdict, summary, manual } for remeasured */
+  /** JSON: { from, to } for field changes, { text } for notes, { score, summary } for evidence, { variant, lang } for ai_prompt_copied, { from, to } for remeasure_scheduled, { verdict, summary, manual } for remeasured, { old_id, old_key_text, old_status, … } for merged, { episode, gap_days, reopened } for episode_started */
   @Column({ type: 'text', nullable: true })
   payload: string | null;
 

@@ -250,6 +250,7 @@ export default function OpportunitiesPage() {
                   <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                     <span>First seen {formatDate(o.first_seen_at)}</span>
                     <span>Last seen {formatDateTime(o.last_seen_at)}</span>
+                    {(o.observations_count ?? 0) > 1 && <span>Detected on {o.observations_count} days</span>}
                     {o.due_date && <span className={isOverdue(o.due_date, o.status) ? "text-danger" : ""}>Due {o.due_date}{isOverdue(o.due_date, o.status) ? " · overdue" : ""}</span>}
                     {o.status === "monitoring" && o.remeasure_at && <span className={isRemeasureDue(o.remeasure_at, o.status) ? "text-danger" : ""}>Re-measure {o.remeasure_at}{isRemeasureDue(o.remeasure_at, o.status) ? " · due" : ""}</span>}
                     {o.status !== "monitoring" && o.remeasure_result && o.remeasure_result.verdict !== "insufficient_data" && <span>Re-measure: {VERDICT_LABELS[o.remeasure_result.verdict].toLowerCase()}</span>}

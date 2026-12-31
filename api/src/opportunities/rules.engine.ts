@@ -11,6 +11,11 @@ import {
   OpportunityRule,
   OpportunitySubject,
 } from './entities/opportunity.entity';
+import {
+  mergeFragmentQueryPages,
+  mergeFragmentRows,
+  normalizeKey,
+} from './identity';
 import { RuleConfig } from './rules.config';
 
 export interface Finding {
@@ -45,8 +50,11 @@ export function fingerprint(
   propertyId: number,
   f: Pick<Finding, 'rule' | 'subject' | 'key_text'>,
 ): string {
+  // MITP-2015: the normalized key is the identity, so a #fragment never makes a second item
   return createHash('md5')
-    .update(`${f.rule}|${propertyId}|${f.subject}|${f.key_text}`)
+    .update(
+      `${f.rule}|${propertyId}|${f.subject}|${normalizeKey(f.subject, f.key_text)}`,
+    )
     .digest('hex');
 }
 
@@ -57,22 +65,15 @@ export function priorityFromScore(score: number): OpportunityPriority {
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const clamp = (n: number) => Math.max(0, Math.min(100, Math.round(n)));
 
-/**
- * Search Console reports "jump to section" links (address + #fragment) as
- * rows of their own. They are not pages: Google shows and drops them at will
- * while the page itself stays indexed, so they only produce false alarms
- * (MITP-1839). Rules never look at them.
- */
-export const isFragmentUrl = (url: string): boolean => url.includes('#');
-
 export function evaluate(raw: ScanInput, cfg: RuleConfig): Finding[] {
+  // MITP-2015: "jump to section" rows (#fragment) are counted into their page before any rule
   const input: ScanInput = {
     ...raw,
     pages: {
-      current: raw.pages.current.filter((p) => !isFragmentUrl(p.key)),
-      previous: raw.pages.previous.filter((p) => !isFragmentUrl(p.key)),
+      current: mergeFragmentRows(raw.pages.current),
+      previous: mergeFragmentRows(raw.pages.previous),
     },
-    queryPages: raw.queryPages.filter((r) => !isFragmentUrl(r.page)),
+    queryPages: mergeFragmentQueryPages(raw.queryPages),
   };
   const out: Finding[] = [];
   const base = { period: input.period, previous: input.previous };

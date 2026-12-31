@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useParams } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "react-toastify";
 import { ExternalLink } from "lucide-react";
@@ -9,10 +9,10 @@ import { AiPromptButton } from "@/components/AiPromptButton";
 import { AppShell } from "@/components/AppShell";
 import { Button, Card, DeltaBadge, ErrorBox, KpiCard, Spinner } from "@/components/ui";
 import { errorMessage, getOpportunity, getProperties, listUsers, remeasureOpportunity, updateOpportunity } from "@/lib/api";
-import { formatDateTime, formatInt, formatPct, formatPosition } from "@/lib/format";
+import { formatDate, formatDateTime, formatInt, formatPct, formatPosition } from "@/lib/format";
 import { VARIANT_LABELS, type PromptVariant } from "@/lib/aiPrompt";
 import { confidenceLabel, isRemeasureDue, PRIORITY_LABELS, priorityTone, RULE_LABELS, STATUS_LABELS, statusTone, subjectLabel, VERDICT_LABELS, verdictTone } from "@/lib/opportunities";
-import type { MetricTotals, OpportunityDetail, OpportunityEvent, OpportunityPriority, OpportunityStatus, PropertyRow, RemeasureResult, RemeasureVerdict, User } from "@/lib/types";
+import type { MetricTotals, OpportunityDetail, OpportunityEvent, OpportunityObservation, OpportunityPriority, OpportunityStatus, PropertyRow, RemeasureResult, RemeasureVerdict, User } from "@/lib/types";
 
 function describeEvent(e: OpportunityEvent, users: Map<number, string>): string {
   const who = e.user_id ? (users.get(e.user_id) ?? `user #${e.user_id}`) : "Scanner";
@@ -36,6 +36,10 @@ function describeEvent(e: OpportunityEvent, users: Map<number, string>): string 
       return p.to ? `${who} planned the re-measure for ${String(p.to)}${p.default ? " (default: one full window plus the Search Console lag)" : ""}` : `${who} cancelled the planned re-measure`;
     case "remeasured":
       return `${p.manual ? who : "Spider"} re-measured: ${VERDICT_LABELS[p.verdict as RemeasureVerdict]?.toLowerCase() ?? String(p.verdict)}${p.next_remeasure_at ? `, next try on ${String(p.next_remeasure_at)}` : ""}`;
+    case "merged":
+      return `Spider merged a duplicate card into this one: ${String(p.old_key_text)} (was ${String(p.old_status)})`;
+    case "episode_started":
+      return `Detected again after ${String(p.gap_days)} days${p.reopened ? " (reopened)" : ""}: episode ${String(p.episode)} starts`;
     case "ai_prompt_copied":
       return `${who} copied the AI prompt (${VARIANT_LABELS[p.variant as PromptVariant] ?? "prompt"}, ${String(p.lang ?? "en").toUpperCase()})`;
     default:
@@ -263,8 +267,90 @@ function Evidence({ o, propertyUrl }: { o: OpportunityDetail; propertyUrl?: stri
   );
 }
 
+/** Clicks / impressions of one side of an observation, when the scan stored them. */
+function observedTotals(v: unknown): Partial<MetricTotals> | null {
+  if (!v || typeof v !== "object") return null;
+  const t = v as Partial<MetricTotals>;
+  return typeof t.clicks === "number" || typeof t.impressions === "number" ? t : null;
+}
+
+/**
+ * MITP-2015: what each scan measured, newest first, grouped by episode. An issue that
+ * went away and came back shows as a new episode here instead of a new card.
+ */
+function ScanHistory({ observations }: { observations: OpportunityObservation[] }) {
+  if (!observations.length) return null;
+  const latestId = observations[observations.length - 1].id;
+  const episodes = [...new Set(observations.map((o) => o.episode))].sort((a, b) => b - a);
+  return (
+    <Card className="p-5">
+      <h2 className="font-medium">Scan history</h2>
+      <p className="mt-1 text-xs text-muted">
+        One line per day a scan detected this issue, newest first.
+        {episodes.length > 1 && " A new episode starts when the issue comes back after it stopped being detected."}
+      </p>
+      {episodes.map((ep) => {
+        const rows = observations.filter((o) => o.episode === ep).slice().reverse();
+        const first = rows[rows.length - 1].observed_on;
+        const last = rows[0].observed_on;
+        return (
+          <div key={ep} className="mt-4">
+            {episodes.length > 1 && (
+              <h3 className="text-sm font-medium">
+                Episode {ep} <span className="font-normal text-muted">· {formatDate(first)}{last !== first ? ` → ${formatDate(last)}` : ""} · {rows.length} {rows.length === 1 ? "day" : "days"}</span>
+              </h3>
+            )}
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-border text-left text-xs text-muted">
+                    <th className="py-1 pr-3 font-medium">Scan</th>
+                    <th className="py-1 pr-3 font-medium">Window compared</th>
+                    <th className="py-1 pr-3 font-medium">Measured</th>
+                    <th className="py-1 text-right font-medium">Score</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((o) => {
+                    const current = observedTotals(o.metrics?.current);
+                    const previous = observedTotals(o.metrics?.previous);
+                    return (
+                      <tr key={o.id} className="border-b border-border/60 align-top">
+                        <td className="whitespace-nowrap py-1.5 pr-3">
+                          {formatDate(o.observed_on)}
+                          {o.id === latestId && <span className="ml-2 rounded-md bg-surface-muted px-1.5 py-0.5 text-xs font-medium">Latest</span>}
+                        </td>
+                        <td className="whitespace-nowrap py-1.5 pr-3 text-muted">{o.period_start && o.period_end ? `${o.period_start} → ${o.period_end}` : "–"}</td>
+                        <td className="py-1.5 pr-3">
+                          <div>{o.title}</div>
+                          {o.metrics ? (
+                            (current || previous) && (
+                              <div className="text-xs text-muted">
+                                {previous && <>Before: <PartialTotals t={previous} /> · </>}
+                                {current && <>Now: <PartialTotals t={current} /></>}
+                              </div>
+                            )
+                          ) : (
+                            <div className="text-xs text-muted">Metrics not recorded for this day</div>
+                          )}
+                        </td>
+                        <td className="tabular py-1.5 text-right">{o.score}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        );
+      })}
+    </Card>
+  );
+}
+
 export default function OpportunityPage() {
   const params = useParams<{ id: string }>();
+  const router = useRouter();
   const id = Number(params.id);
   const [data, setData] = useState<OpportunityDetail | null>(null);
   const [users, setUsers] = useState<User[]>([]);
@@ -278,10 +364,12 @@ export default function OpportunityPage() {
       const d = await getOpportunity(id);
       setData(d);
       setError(null);
+      // MITP-2015: this card was merged into another one: go to the record that lives on
+      if (d.id !== id) router.replace(`/opportunities/${d.id}`);
     } catch (err) {
       setError(errorMessage(err));
     }
-  }, [id]);
+  }, [id, router]);
 
   useEffect(() => {
     void load();
@@ -365,6 +453,20 @@ export default function OpportunityPage() {
             <h2 className="mb-3 font-medium">Evidence</h2>
             <Evidence o={data} propertyUrl={property?.site_url} />
           </Card>
+          <ScanHistory observations={data.observations ?? []} />
+          {(data.merged_from?.length ?? 0) > 0 && (
+            <Card className="p-5">
+              <h2 className="font-medium">Merged cards</h2>
+              <p className="mt-1 text-sm text-muted">
+                {data.merged_from!.length === 1 ? "One earlier card" : `${data.merged_from!.length} earlier cards`} for this same page {data.merged_from!.length === 1 ? "was" : "were"} merged into this one. Their notes, status changes and scan days are in the history here; their old links open this card.
+              </p>
+              <ul className="mt-2 space-y-1 text-xs text-muted">
+                {data.merged_from!.map((m) => (
+                  <li key={m.old_id} className="break-all">#{m.old_id} · {m.old_key_text} · was {m.old_status}</li>
+                ))}
+              </ul>
+            </Card>
+          )}
           {data.remeasure_result && <RemeasureCard r={data.remeasure_result} />}
           {data.impact && (
             <Card className="p-5">
@@ -449,7 +551,8 @@ export default function OpportunityPage() {
               <Button type="submit" variant="secondary" disabled={busy || !note.trim()} className="mt-2">Add note</Button>
             </form>
             <ol className="mt-4 space-y-2 text-sm">
-              {data.events.slice().reverse().map((e) => (
+              {/* MITP-2015: per-scan refreshes are in Scan history, not repeated here */}
+              {data.events.filter((e) => e.type !== "evidence_updated").slice().reverse().map((e) => (
                 <li key={e.id} className="border-l-2 border-border pl-3">
                   <div>{describeEvent(e, userMap)}</div>
                   <div className="text-xs text-muted">{formatDateTime(e.created_at)}</div>

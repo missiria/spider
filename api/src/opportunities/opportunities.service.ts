@@ -6,7 +6,7 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { randomUUID } from 'node:crypto';
-import { In, Repository } from 'typeorm';
+import { In, QueryFailedError, Repository } from 'typeorm';
 import { GscService } from '../gsc/gsc.service';
 import { DailyMetric } from '../metrics/entities/daily-metric.entity';
 import {
@@ -31,6 +31,8 @@ import {
   OpportunityEvent,
   OpportunityEventType,
 } from './entities/opportunity-event.entity';
+import { OpportunityMerge } from './entities/opportunity-merge.entity';
+import { OpportunityObservation } from './entities/opportunity-observation.entity';
 import { OpportunityRulesConfig } from './entities/opportunity-rules.entity';
 import {
   Opportunity,
@@ -44,6 +46,13 @@ import { mergeRules, RuleConfig } from './rules.config';
 import { IndexingService } from '../indexing/indexing.service';
 import { evaluateIndexing } from './indexing.rules';
 import { DoneNotificationService } from './done-notification.service';
+import { normalizeKey } from './identity';
+import {
+  episodeFor,
+  LastObservation,
+  observationValues,
+  summarizeEpisodes,
+} from './observations';
 import { defaultRemeasureAt, readEvidence } from './remeasure';
 import {
   evaluate,
@@ -143,6 +152,10 @@ export class OpportunitiesService {
     private readonly repo: Repository<Opportunity>,
     @InjectRepository(OpportunityEvent)
     private readonly events: Repository<OpportunityEvent>,
+    @InjectRepository(OpportunityObservation)
+    private readonly observations: Repository<OpportunityObservation>,
+    @InjectRepository(OpportunityMerge)
+    private readonly merges: Repository<OpportunityMerge>,
     @InjectRepository(OpportunityRulesConfig)
     private readonly rulesRepo: Repository<OpportunityRulesConfig>,
     @InjectRepository(DailyMetric)
@@ -527,6 +540,12 @@ export class OpportunitiesService {
     );
   }
 
+  /**
+   * Upsert the findings of one property (MITP-2015). One opportunity per identity
+   * (fingerprint); every detection writes the day's observation, whatever the status, and
+   * never touches assignee, status, priority, due date or notes. A finding that returns
+   * after a gap, or reopens a completed item, starts a new episode on the same opportunity.
+   */
   private async persist(
     workspaceId: number,
     property: Property,
@@ -535,6 +554,7 @@ export class OpportunitiesService {
     scanId: string | null,
   ) {
     const now = new Date();
+    const today = toIsoDate(now);
     const counts = {
       created: 0,
       updated: 0,
@@ -549,49 +569,73 @@ export class OpportunitiesService {
         })
       : [];
     const byFp = new Map(existing.map((o) => [o.fingerprint, o]));
+    const lastSeen = await this.lastObservations(existing.map((o) => o.id));
 
     for (let i = 0; i < findings.length; i += 1) {
       const f = findings[i];
       const fp = fps[i];
-      const current = byFp.get(fp);
+      let current = byFp.get(fp);
       let reopened = false;
       if (!current) {
-        const opp = await this.repo.save(
-          this.repo.create({
-            workspace_id: workspaceId,
-            property_id: property.id,
-            rule: f.rule,
-            subject: f.subject,
-            key_text: f.key_text.slice(0, 2048),
-            fingerprint: fp,
-            status: 'open',
-            priority: priorityFromScore(f.score),
+        const made = await this.createOnce(workspaceId, property, f, fp, now);
+        if (made.created) {
+          const opp = made.opportunity;
+          byFp.set(fp, opp);
+          await this.log(opp.id, null, 'created', {
             score: f.score,
-            confidence: f.confidence,
-            title: f.title.slice(0, 255),
-            reason: f.reason,
-            suggested_action: f.suggested_action,
-            evidence: JSON.stringify(f.evidence),
-            first_seen_at: now,
-            last_seen_at: now,
-          }),
-        );
-        await this.log(opp.id, null, 'created', {
-          score: f.score,
-          title: f.title,
-          ...(scanId ? { scan_id: scanId } : {}),
+            title: f.title,
+            ...(scanId ? { scan_id: scanId } : {}),
+          });
+          await this.observe(opp.id, f, scanId, today, 1);
+          lastSeen.set(opp.id, { observed_on: today, episode: 1 });
+          counts.created += 1;
+          counts.new_items.push({
+            id: opp.id,
+            property_id: opp.property_id,
+            rule: opp.rule,
+            subject: opp.subject,
+            key_text: opp.key_text,
+            priority: opp.priority,
+            title: opp.title,
+          });
+          continue;
+        }
+        // a concurrent run created it first: carry on as an update of that row
+        current = made.opportunity;
+        byFp.set(fp, current);
+        for (const [id, last] of await this.lastObservations([current.id]))
+          lastSeen.set(id, last);
+      }
+      if (current.status === 'done') {
+        const since = current.completed_at
+          ? (now.getTime() - current.completed_at.getTime()) / 86_400_000
+          : Infinity;
+        if (since >= cfg.regression_days) {
+          // regression: reopen with fresh evidence, history kept
+          current.status = 'open';
+          current.completed_at = null;
+          await this.log(current.id, null, 'status', {
+            from: 'done',
+            to: 'open',
+            reason: `finding returned ${Math.round(since)} days after completion`,
+          });
+          reopened = true;
+        }
+      }
+      const ep = episodeFor(
+        lastSeen.get(current.id) ?? null,
+        today,
+        cfg.episode_gap_days,
+        reopened,
+      );
+      await this.observe(current.id, f, scanId, today, ep.episode);
+      lastSeen.set(current.id, { observed_on: today, episode: ep.episode });
+      if (ep.started) {
+        await this.log(current.id, null, 'episode_started', {
+          episode: ep.episode,
+          gap_days: ep.gap_days,
+          reopened,
         });
-        counts.created += 1;
-        counts.new_items.push({
-          id: opp.id,
-          property_id: opp.property_id,
-          rule: opp.rule,
-          subject: opp.subject,
-          key_text: opp.key_text,
-          priority: opp.priority,
-          title: opp.title,
-        });
-        continue;
       }
       // MISS-0207: an item waiting for its re-measure is neither reopened nor re-alerted
       if (current.status === 'dismissed' || current.status === 'monitoring') {
@@ -601,22 +645,9 @@ export class OpportunitiesService {
         continue;
       }
       if (current.status === 'done') {
-        const since = current.completed_at
-          ? (now.getTime() - current.completed_at.getTime()) / 86_400_000
-          : Infinity;
-        if (since < cfg.regression_days) {
-          counts.skipped += 1;
-          continue;
-        }
-        // regression: reopen with fresh evidence, history kept
-        current.status = 'open';
-        current.completed_at = null;
-        await this.log(current.id, null, 'status', {
-          from: 'done',
-          to: 'open',
-          reason: `finding returned ${Math.round(since)} days after completion`,
-        });
-        reopened = true;
+        // completed less than regression_days ago: observed, card left as it is
+        counts.skipped += 1;
+        continue;
       }
       current.last_seen_at = now;
       current.score = f.score;
@@ -626,15 +657,117 @@ export class OpportunitiesService {
       current.suggested_action = f.suggested_action;
       current.evidence = JSON.stringify(f.evidence);
       await this.repo.save(current);
-      await this.log(current.id, null, 'evidence_updated', {
-        score: f.score,
-        title: f.title,
-      });
       // MISS-0203: reopened items are reported apart, never mixed with the new ones
       if (reopened) counts.reopened += 1;
       else counts.updated += 1;
     }
     return counts;
+  }
+
+  /**
+   * Insert a new opportunity. The unique fingerprint is the guard against duplicates: when
+   * another run inserted the same identity in between, that row is returned instead.
+   */
+  private async createOnce(
+    workspaceId: number,
+    property: Property,
+    f: Finding,
+    fp: string,
+    now: Date,
+  ): Promise<{ opportunity: Opportunity; created: boolean }> {
+    try {
+      const opportunity = await this.repo.save(
+        this.repo.create({
+          workspace_id: workspaceId,
+          property_id: property.id,
+          rule: f.rule,
+          subject: f.subject,
+          key_text: normalizeKey(f.subject, f.key_text).slice(0, 2048),
+          fingerprint: fp,
+          status: 'open',
+          priority: priorityFromScore(f.score),
+          score: f.score,
+          confidence: f.confidence,
+          title: f.title.slice(0, 255),
+          reason: f.reason,
+          suggested_action: f.suggested_action,
+          evidence: JSON.stringify(f.evidence),
+          first_seen_at: now,
+          last_seen_at: now,
+        }),
+      );
+      return { opportunity, created: true };
+    } catch (err) {
+      if (!isDuplicateKey(err)) throw err;
+      const opportunity = await this.repo.findOne({
+        where: { workspace_id: workspaceId, fingerprint: fp },
+      });
+      if (!opportunity) throw err;
+      return { opportunity, created: false };
+    }
+  }
+
+  /** Latest observation (day + episode) of each opportunity. */
+  private async lastObservations(
+    ids: number[],
+  ): Promise<Map<number, LastObservation>> {
+    const out = new Map<number, LastObservation>();
+    if (!ids.length) return out;
+    const rows = await this.observations
+      .createQueryBuilder('ob')
+      .select('ob.opportunity_id', 'opportunity_id')
+      .addSelect("DATE_FORMAT(MAX(ob.observed_on), '%Y-%m-%d')", 'observed_on')
+      .addSelect('MAX(ob.episode)', 'episode')
+      .where('ob.opportunity_id IN (:...ids)', { ids })
+      .groupBy('ob.opportunity_id')
+      .getRawMany<{
+        opportunity_id: number;
+        observed_on: string;
+        episode: string;
+      }>();
+    for (const r of rows)
+      out.set(Number(r.opportunity_id), {
+        observed_on: r.observed_on,
+        episode: Number(r.episode),
+      });
+    return out;
+  }
+
+  /** Write the day's observation: one row per opportunity per day, a re-run updates it. */
+  private async observe(
+    opportunityId: number,
+    f: Finding,
+    scanId: string | null,
+    today: string,
+    episode: number,
+  ): Promise<void> {
+    // updateEntity(false): a re-run with identical values changes no row, MySQL then
+    // returns no insert id and TypeORM's entity reload would throw
+    await this.observations
+      .createQueryBuilder()
+      .insert()
+      .values({
+        opportunity_id: opportunityId,
+        observed_on: today,
+        scan_id: scanId,
+        episode,
+        ...observationValues(f),
+      })
+      .orUpdate(
+        [
+          'scan_id',
+          'episode',
+          'period_start',
+          'period_end',
+          'score',
+          'confidence',
+          'title',
+          'metrics',
+        ],
+        ['opportunity_id', 'observed_on'],
+      )
+      .updateEntity(false)
+      .execute();
   }
 
   // ---- read ------------------------------------------------------------
@@ -706,8 +839,25 @@ export class OpportunitiesService {
       .andWhere("o.status = 'monitoring'")
       .andWhere('o.remeasure_at <= :today', { today })
       .getCount();
+    const seen = new Map<number, number>();
+    if (items.length) {
+      const rows = await this.observations
+        .createQueryBuilder('ob')
+        .select('ob.opportunity_id', 'opportunity_id')
+        .addSelect('COUNT(*)', 'n')
+        .where('ob.opportunity_id IN (:...ids)', {
+          ids: items.map((o) => o.id),
+        })
+        .groupBy('ob.opportunity_id')
+        .getRawMany<{ opportunity_id: number; n: string }>();
+      for (const r of rows) seen.set(Number(r.opportunity_id), Number(r.n));
+    }
     return {
-      items: items.map((o) => this.present(o)),
+      items: items.map((o) => ({
+        ...this.present(o),
+        // MITP-2015: days on which a scan detected it
+        observations_count: seen.get(o.id) ?? 0,
+      })),
       counts: Object.fromEntries(
         OPPORTUNITY_STATUSES.map((s) => [
           s,
@@ -723,17 +873,50 @@ export class OpportunitiesService {
     };
   }
 
+  /**
+   * MITP-2015: `id` may be a duplicate that was merged; the canonical record is returned
+   * and `requested_id` tells the caller which address was asked for.
+   */
   async get(id: number) {
     const opp = await this.find(id);
     const events = await this.events.find({
-      where: { opportunity_id: id },
+      where: { opportunity_id: opp.id },
       order: { created_at: 'ASC', id: 'ASC' },
+    });
+    const observations = await this.observations.find({
+      where: { opportunity_id: opp.id },
+      order: { observed_on: 'ASC', id: 'ASC' },
+    });
+    const merged = await this.merges.find({
+      where: { canonical_id: opp.id },
+      order: { old_id: 'ASC' },
     });
     return {
       ...this.present(opp),
+      requested_id: id,
       events: events.map((e) => ({
         ...e,
         payload: e.payload ? safeParse(e.payload) : null,
+      })),
+      // chronological; the last one is the latest scan that detected it
+      observations: observations.map((ob) => ({
+        id: ob.id,
+        scan_id: ob.scan_id,
+        observed_on: ob.observed_on,
+        period_start: ob.period_start,
+        period_end: ob.period_end,
+        score: ob.score,
+        confidence: ob.confidence,
+        title: ob.title,
+        episode: ob.episode,
+        metrics: ob.metrics ? safeParse(ob.metrics) : null,
+      })),
+      episodes: summarizeEpisodes(observations),
+      merged_from: merged.map((m) => ({
+        old_id: m.old_id,
+        old_key_text: m.old_key_text,
+        old_status: m.old_status,
+        merged_at: m.merged_at,
       })),
       impact: await this.impact(opp),
     };
@@ -804,6 +987,7 @@ export class OpportunitiesService {
 
   async update(id: number, userId: number, input: UpdateInput) {
     const opp = await this.find(id);
+    id = opp.id; // MITP-2015: a merged id resolves to its canonical record
     let becameDone = false;
     const wasMonitoring = opp.status === 'monitoring';
     if (input.status !== undefined && input.status !== opp.status) {
@@ -911,7 +1095,7 @@ export class OpportunitiesService {
     userId: number,
     input: { variant: string; lang: string },
   ): Promise<void> {
-    await this.find(id);
+    id = (await this.find(id)).id; // MITP-2015: merged id → canonical
     await this.log(id, userId, 'ai_prompt_copied', {
       variant: input.variant,
       lang: input.lang,
@@ -921,8 +1105,18 @@ export class OpportunitiesService {
   private async find(id: number): Promise<Opportunity> {
     const ws = await this.workspaces.current();
     const opp = await this.repo.findOne({ where: { id, workspace_id: ws.id } });
-    if (!opp) throw new NotFoundException('Opportunity not found');
-    return opp;
+    if (opp) return opp;
+    // MITP-2015: an id absorbed by a merge keeps resolving to its canonical record
+    const merge = await this.merges.findOne({
+      where: { old_id: id, workspace_id: ws.id },
+    });
+    const canonical = merge
+      ? await this.repo.findOne({
+          where: { id: merge.canonical_id, workspace_id: ws.id },
+        })
+      : null;
+    if (!canonical) throw new NotFoundException('Opportunity not found');
+    return canonical;
   }
 
   private async log(
@@ -950,6 +1144,13 @@ export class OpportunitiesService {
         : null,
     };
   }
+}
+
+/** MySQL duplicate-key error (the unique fingerprint or the one-observation-per-day guard). */
+function isDuplicateKey(err: unknown): boolean {
+  if (!(err instanceof QueryFailedError)) return false;
+  const driver = err.driverError as { code?: string; errno?: number };
+  return driver?.code === 'ER_DUP_ENTRY' || driver?.errno === 1062;
 }
 
 function safeParse(raw: string): Record<string, unknown> {

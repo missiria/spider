@@ -15,7 +15,9 @@ vi.mock("@/lib/api", () => ({
   listUsers: async () => ({ items: [{ id: 2, name: "Ada" }] }),
   errorMessage: (e: unknown) => String(e),
 }));
-vi.mock("next/navigation", () => ({ useParams: () => ({ id: "568" }) }));
+const routerReplace = vi.fn();
+const router = { replace: routerReplace };
+vi.mock("next/navigation", () => ({ useParams: () => ({ id: "568" }), useRouter: () => router }));
 vi.mock("@/components/AppShell", () => ({ AppShell: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock("@/components/AiPromptButton", () => ({ AiPromptButton: () => null }));
 vi.mock("next/link", () => ({ default: ({ children, href }: { children: ReactNode; href: string }) => <a href={href}>{children}</a> }));
@@ -141,5 +143,80 @@ describe("opportunity page: monitoring and re-measure (MISS-0207)", () => {
     expect(await screen.findByText(/Ada planned the re-measure for 2027-01-02/)).toBeTruthy();
     expect(screen.getByText("Spider re-measured: not enough data yet, next try on 2027-01-09")).toBeTruthy();
     expect(screen.getByText("Spider re-measured: not recovered")).toBeTruthy();
+  });
+});
+
+describe("opportunity page: scan history and merged cards (MITP-2015)", () => {
+  beforeEach(() => {
+    getOpportunity.mockReset();
+    routerReplace.mockReset();
+  });
+  afterEach(cleanup);
+
+  const period = { start: "2026-12-01", end: "2026-12-28" };
+  const observations: OpportunityDetail["observations"] = [
+    { id: 1, scan_id: null, observed_on: "2026-10-24", period_start: null, period_end: null, score: 72, confidence: "medium", title: "Possible visibility drop: impressions −100% (369 → 0)", episode: 1, metrics: null },
+    { id: 2, scan_id: null, observed_on: "2026-10-25", period_start: null, period_end: null, score: 72, confidence: "medium", title: "Possible visibility drop: impressions −100% (369 → 0)", episode: 1, metrics: null },
+    {
+      id: 3,
+      scan_id: "s-1",
+      observed_on: "2026-12-31",
+      period_start: period.start,
+      period_end: period.end,
+      score: 56,
+      confidence: "high",
+      title: "Possible visibility drop: impressions −42% (4412 → 2566)",
+      episode: 2,
+      metrics: { period, previous: { clicks: 154, impressions: 4412 }, current: { clicks: 53, impressions: 2566 } },
+    },
+  ];
+
+  it("shows every scan day, newest first, with the latest marked and episodes apart", async () => {
+    getOpportunity.mockResolvedValue(opp({ observations }));
+    render(<OpportunityPage />);
+    expect(await screen.findByText("Scan history")).toBeTruthy();
+    expect(screen.getByText(/Episode 2/)).toBeTruthy();
+    expect(screen.getByText(/Episode 1/)).toBeTruthy();
+    expect(screen.getAllByText("Latest")).toHaveLength(1);
+    expect(screen.getByText("2026-12-01 → 2026-12-28")).toBeTruthy();
+    // metrics of the latest scan, and an honest gap for the days before scans stored them
+    expect(screen.getByText(/4,412 impr\./)).toBeTruthy();
+    expect(screen.getByText(/2,566 impr\./)).toBeTruthy();
+    expect(screen.getAllByText("Metrics not recorded for this day")).toHaveLength(2);
+    const titles = screen.getAllByText(/Possible visibility drop: impressions/).map((n) => n.textContent);
+    expect(titles.indexOf("Possible visibility drop: impressions −42% (4412 → 2566)")).toBeLessThan(titles.lastIndexOf("Possible visibility drop: impressions −100% (369 → 0)"));
+  });
+
+  it("an old card link opens the card it was merged into", async () => {
+    getOpportunity.mockResolvedValue(
+      opp({
+        id: 657,
+        requested_id: 568,
+        observations,
+        merged_from: [{ old_id: 568, old_key_text: "https://www.yazzicars.com/car_city/tangier-en/#prices", old_status: "open", merged_at: "2026-12-31T16:00:00.000Z" }],
+        events: [
+          { id: 9, user_id: null, type: "evidence_updated", payload: { score: 72 }, created_at: "2026-10-25T07:30:00.000Z" },
+          { id: 10, user_id: null, type: "merged", payload: { old_id: 568, old_key_text: "https://www.yazzicars.com/car_city/tangier-en/#prices", old_status: "open" }, created_at: "2026-12-31T16:00:00.000Z" },
+          { id: 11, user_id: null, type: "episode_started", payload: { episode: 2, gap_days: 38, reopened: false }, created_at: "2026-12-31T16:00:00.000Z" },
+        ],
+      }),
+    );
+    render(<OpportunityPage />);
+    expect(await screen.findByText("Merged cards")).toBeTruthy();
+    expect(routerReplace).toHaveBeenCalledWith("/opportunities/657");
+    expect(screen.getByText(/One earlier card for this same page was merged into this one/)).toBeTruthy();
+    expect(screen.getByText(/Spider merged a duplicate card into this one/)).toBeTruthy();
+    expect(screen.getByText("Detected again after 38 days: episode 2 starts")).toBeTruthy();
+    // the per-scan refresh lines moved to Scan history
+    expect(screen.queryByText(/refreshed the evidence/)).toBeNull();
+  });
+
+  it("a card that was never merged stays where it is", async () => {
+    getOpportunity.mockResolvedValue(opp({ observations: [] }));
+    render(<OpportunityPage />);
+    await screen.findByText("Why this was flagged");
+    expect(routerReplace).not.toHaveBeenCalled();
+    expect(screen.queryByText("Scan history")).toBeNull();
+    expect(screen.queryByText("Merged cards")).toBeNull();
   });
 });
